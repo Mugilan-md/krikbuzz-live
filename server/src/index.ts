@@ -68,8 +68,25 @@ async function main(): Promise<void> {
     );
   });
 
+  // Periodic memory telemetry (every 30s) to monitor heap stability
+  const memTimer = setInterval(() => {
+    const m = process.memoryUsage();
+    const toMB = (bytes: number) => Number((bytes / (1024 * 1024)).toFixed(2));
+    logger.info(
+      {
+        heapUsedMB: toMB(m.heapUsed),
+        heapTotalMB: toMB(m.heapTotal),
+        rssMB: toMB(m.rss),
+        externalMB: toMB(m.external),
+      },
+      'Memory usage'
+    );
+  }, 30_000);
+  memTimer.unref();
+
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'Shutting down');
+    clearInterval(memTimer);
     demoSimulator.pause();
     server.close(async () => {
       await pool.end();

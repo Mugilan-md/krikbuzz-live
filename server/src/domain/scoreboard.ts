@@ -125,3 +125,65 @@ export function toScoreSnapshot(state: ScoreboardState): ScoreSnapshot {
     innings: state.innings,
   };
 }
+
+/**
+ * O(1) incremental scoreboard update for a single newly committed ball.
+ * Avoids reloading all balls of an innings from the DB on every simulator tick.
+ */
+export function applyBallToScoreboard(
+  prev: ScoreboardState | null,
+  ball: BallRecord
+): ScoreboardState {
+  if (!prev || prev.innings !== ball.innings) {
+    const legalBalls = ball.legal ? 1 : 0;
+    const runs = ball.runsBat + ball.extras;
+    const wickets = ball.wicket ? 1 : 0;
+    const overComplete = legalBalls >= 6;
+    return {
+      runs,
+      wickets,
+      overs: formatOvers(legalBalls),
+      legalBalls,
+      runRate: formatRunRate(runs, legalBalls),
+      innings: ball.innings,
+      currentOver: overComplete ? ball.over + 1 : ball.over,
+      nextOver: ball.over + 1,
+      currentOverDeliveries: 1,
+      currentOverLegalBalls: legalBalls,
+      striker: ball.batter,
+      bowler: ball.bowler,
+      lastSeq: ball.seq,
+    };
+  }
+
+  const runs = prev.runs + ball.runsBat + ball.extras;
+  const wickets = prev.wickets + (ball.wicket ? 1 : 0);
+  const legalBalls = prev.legalBalls + (ball.legal ? 1 : 0);
+
+  const sameOver = prev.currentOverLegalBalls < 6 && ball.over === prev.currentOver;
+  const currentOverDeliveries = sameOver ? prev.currentOverDeliveries + 1 : 1;
+  const currentOverLegalBalls = sameOver
+    ? prev.currentOverLegalBalls + (ball.legal ? 1 : 0)
+    : ball.legal
+      ? 1
+      : 0;
+  const overComplete = currentOverLegalBalls >= 6;
+  const currentOver = overComplete ? ball.over + 1 : ball.over;
+  const nextOver = ball.over + 1;
+
+  return {
+    runs,
+    wickets,
+    overs: formatOvers(legalBalls),
+    legalBalls,
+    runRate: formatRunRate(runs, legalBalls),
+    innings: ball.innings,
+    currentOver,
+    nextOver,
+    currentOverDeliveries,
+    currentOverLegalBalls,
+    striker: ball.batter,
+    bowler: ball.bowler,
+    lastSeq: Math.max(prev.lastSeq, ball.seq),
+  };
+}

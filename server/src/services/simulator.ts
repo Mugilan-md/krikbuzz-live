@@ -1,5 +1,11 @@
-import { getErrorCode, isTransientDbError, sanitizeDbErrorMessage, type DbPool } from '../db/pool.js';
-import type { BallEventPayload } from '../domain/types.js';
+import {
+  getErrorCode,
+  isTransientDbError,
+  sanitizeDbErrorMessage,
+  type DbPool,
+} from '../db/pool.js';
+import type { BallEventPayload, ScoreboardState } from '../domain/types.js';
+import { computeScoreboard } from '../domain/scoreboard.js';
 import {
   deriveCursorFromBalls,
   generateNextDelivery,
@@ -21,9 +27,10 @@ export interface SimulatorOptions {
 
 export class MatchSimulator {
   private cursor: SimulatorCursor | null = null;
+  private scoreboard: ScoreboardState | null = null;
   private timer: NodeJS.Timeout | null = null;
   private running = false;
-  private stepping = false;
+  private inFlightPromise: Promise<BallEventPayload> | null = null;
   private readonly intervalMs: number;
   private readonly oversPerInnings: number;
   private readonly rng: Rng;
@@ -50,37 +57,58 @@ export class MatchSimulator {
     return this.running;
   }
 
+  getScoreboard(): ScoreboardState | null {
+    return this.scoreboard;
+  }
+
   async initFromDb(): Promise<void> {
     const balls = await getLatestInningsBalls(this.pool, this.options.matchId);
     this.cursor = deriveCursorFromBalls(balls, this.oversPerInnings);
+    this.scoreboard = computeScoreboard(balls);
     logger.info(
       {
         matchId: this.options.matchId,
         innings: this.cursor.innings,
         over: this.cursor.over,
         legalBallsInOver: this.cursor.legalBallsInOver,
+        runs: this.scoreboard.runs,
+        wickets: this.scoreboard.wickets,
       },
       'Simulator initialized from DB'
     );
   }
 
+  /**
+   * Starts a strictly non-overlapping self-scheduling setTimeout loop.
+   * Never uses setInterval, so slow DB calls or retries can never stack up ticks.
+   */
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.timer = setInterval(() => {
-      void this.tick();
-    }, this.intervalMs);
-    this.timer.unref();
+    this.scheduleNextTick();
     logger.info(
       { matchId: this.options.matchId, intervalMs: this.intervalMs },
-      'Simulator started'
+      'Simulator started (non-overlapping setTimeout loop)'
     );
+  }
+
+  private scheduleNextTick(): void {
+    if (!this.running || this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.tick().finally(() => {
+        if (this.running) {
+          this.scheduleNextTick();
+        }
+      });
+    }, this.intervalMs);
+    this.timer.unref();
   }
 
   pause(): void {
     this.running = false;
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
     logger.info({ matchId: this.options.matchId }, 'Simulator paused');
@@ -117,38 +145,54 @@ export class MatchSimulator {
     }
   }
 
-  async step(): Promise<BallEventPayload> {
-    if (this.stepping) {
-      await new Promise((r) => setTimeout(r, 25));
-      return this.step();
+  /**
+   * Strictly non-overlapping step: if a step is already in flight, callers share
+   * the single in-flight promise instead of spawning recursive retry loops.
+   */
+  step(): Promise<BallEventPayload> {
+    if (this.inFlightPromise) {
+      return this.inFlightPromise;
     }
 
-    this.stepping = true;
-    try {
-      if (!this.cursor) {
-        await this.initFromDb();
-      }
-      const { delivery, nextCursor } = generateNextDelivery(
-        this.cursor!,
-        this.oversPerInnings,
-        this.rng
-      );
-      // seq allocation + ball insert happen atomically in one transaction inside insertBallWithSeq
-      // If it fails, this.cursor is NOT advanced so no ball/seq is skipped.
-      const event = await insertBallWithSeq(this.pool, this.options.matchId, delivery);
-      this.cursor = nextCursor;
+    const promise = this.executeStep().finally(() => {
+      this.inFlightPromise = null;
+    });
+    this.inFlightPromise = promise;
+    return promise;
+  }
 
-      for (const listener of this.listeners) {
-        try {
-          listener(event);
-        } catch (err) {
-          logger.error({ err }, 'Simulator ball listener failed');
-        }
-      }
-
-      return event;
-    } finally {
-      this.stepping = false;
+  private async executeStep(): Promise<BallEventPayload> {
+    if (!this.cursor) {
+      await this.initFromDb();
     }
+
+    const { delivery, nextCursor } = generateNextDelivery(
+      this.cursor!,
+      this.oversPerInnings,
+      this.rng
+    );
+
+    // seq allocation + ball insert happen atomically in one transaction inside insertBallWithSeq.
+    // Scoreboard is updated incrementally in O(1) using previousScoreboard (no full-innings SELECT).
+    // On failure, neither cursor nor scoreboard is mutated so no ball/seq is skipped.
+    const { event, scoreboard } = await insertBallWithSeq(
+      this.pool,
+      this.options.matchId,
+      delivery,
+      this.scoreboard
+    );
+
+    this.cursor = nextCursor;
+    this.scoreboard = scoreboard;
+
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        logger.error({ err }, 'Simulator ball listener failed');
+      }
+    }
+
+    return event;
   }
 }

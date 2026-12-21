@@ -6,9 +6,16 @@ import type {
   DeliveryInput,
   ExtraType,
   MatchSummary,
+  ScoreboardState,
   WicketType,
 } from '../domain/types.js';
-import { computeScoreboard, toScoreSnapshot } from '../domain/scoreboard.js';
+import {
+  applyBallToScoreboard,
+  computeScoreboard,
+  formatOvers,
+  formatRunRate,
+  toScoreSnapshot,
+} from '../domain/scoreboard.js';
 import { AppError } from '../errors.js';
 
 interface MatchRow {
@@ -83,8 +90,34 @@ export async function listMatches(pool: DbPool): Promise<MatchSummary[]> {
 
   const summaries: MatchSummary[] = [];
   for (const m of matchRows) {
-    const balls = await getBallsSince(pool, m.id, 0);
-    const scoreboard = computeScoreboard(balls);
+    // Use SQL aggregation for latest innings so listMatches never loads all balls into memory
+    const { rows: aggRows } = await queryWithRetry<{
+      innings: number;
+      runs: string;
+      wickets: string;
+      legal_balls: string;
+    }>(
+      pool,
+      `WITH latest AS (
+         SELECT innings FROM balls WHERE match_id = $1 ORDER BY seq DESC LIMIT 1
+       )
+       SELECT
+         b.innings,
+         COALESCE(SUM(b.runs_bat + b.extras), 0) AS runs,
+         COALESCE(SUM(CASE WHEN b.wicket THEN 1 ELSE 0 END), 0) AS wickets,
+         COALESCE(SUM(CASE WHEN b.legal THEN 1 ELSE 0 END), 0) AS legal_balls
+       FROM balls b
+       JOIN latest l ON b.innings = l.innings
+       WHERE b.match_id = $1
+       GROUP BY b.innings`,
+      [m.id]
+    );
+    const agg = aggRows[0];
+    const runs = agg ? Number(agg.runs) : 0;
+    const wickets = agg ? Number(agg.wickets) : 0;
+    const legalBalls = agg ? Number(agg.legal_balls) : 0;
+    const innings = agg ? agg.innings : 1;
+
     summaries.push({
       id: m.id,
       title: m.title,
@@ -92,7 +125,14 @@ export async function listMatches(pool: DbPool): Promise<MatchSummary[]> {
       teamB: m.team_b,
       status: m.status,
       lastSeq: m.last_seq,
-      score: toScoreSnapshot(scoreboard),
+      score: {
+        runs,
+        wickets,
+        overs: formatOvers(legalBalls),
+        legalBalls,
+        runRate: formatRunRate(runs, legalBalls),
+        innings,
+      },
     });
   }
   return summaries;
@@ -169,12 +209,15 @@ export function toBallEventPayload(
 
 /**
  * Allocates seq strictly inside a transaction via UPDATE matches SET last_seq = last_seq + 1.
+ * When `previousScoreboard` is supplied, updates the score in O(1) without reloading
+ * all balls of the innings from Postgres.
  */
 export async function insertBallWithSeq(
   pool: DbPool,
   matchId: string,
-  delivery: DeliveryInput
-): Promise<BallEventPayload> {
+  delivery: DeliveryInput,
+  previousScoreboard?: ScoreboardState | null
+): Promise<{ event: BallEventPayload; scoreboard: ScoreboardState }> {
   return withTransaction(pool, async (client) => {
     const seqRes = await client.query<{ last_seq: number }>(
       'UPDATE matches SET last_seq = last_seq + 1 WHERE id = $1 RETURNING last_seq',
@@ -216,16 +259,25 @@ export async function insertBallWithSeq(
 
     const ball = mapBallRow(insertRes.rows[0]!);
 
-    const inningsRes = await client.query<BallRow>(
-      `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
-              legal, runs_bat, extras, extra_type, wicket, wicket_type,
-              batter, bowler, commentary, created_at
-       FROM balls
-       WHERE match_id = $1 AND innings = $2
-       ORDER BY seq ASC`,
-      [matchId, delivery.innings]
-    );
-    const scoreboard = computeScoreboard(inningsRes.rows.map(mapBallRow), delivery.innings);
-    return toBallEventPayload(ball, toScoreSnapshot(scoreboard));
+    let scoreboard: ScoreboardState;
+    if (previousScoreboard !== undefined) {
+      scoreboard = applyBallToScoreboard(previousScoreboard, ball);
+    } else {
+      const inningsRes = await client.query<BallRow>(
+        `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
+                legal, runs_bat, extras, extra_type, wicket, wicket_type,
+                batter, bowler, commentary, created_at
+         FROM balls
+         WHERE match_id = $1 AND innings = $2
+         ORDER BY seq ASC`,
+        [matchId, delivery.innings]
+      );
+      scoreboard = computeScoreboard(inningsRes.rows.map(mapBallRow), delivery.innings);
+    }
+
+    return {
+      event: toBallEventPayload(ball, toScoreSnapshot(scoreboard)),
+      scoreboard,
+    };
   });
 }
