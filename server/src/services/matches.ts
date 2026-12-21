@@ -1,5 +1,5 @@
 import type { DbPool } from '../db/pool.js';
-import { withTransaction } from '../db/pool.js';
+import { queryWithRetry, withTransaction } from '../db/pool.js';
 import type {
   BallEventPayload,
   BallRecord,
@@ -63,7 +63,8 @@ function mapBallRow(row: BallRow): BallRecord {
 }
 
 export async function getMatchRow(pool: DbPool, matchId: string): Promise<MatchRow> {
-  const { rows } = await pool.query<MatchRow>(
+  const { rows } = await queryWithRetry<MatchRow>(
+    pool,
     'SELECT id, title, team_a, team_b, status, last_seq FROM matches WHERE id = $1',
     [matchId]
   );
@@ -75,7 +76,8 @@ export async function getMatchRow(pool: DbPool, matchId: string): Promise<MatchR
 }
 
 export async function listMatches(pool: DbPool): Promise<MatchSummary[]> {
-  const { rows: matchRows } = await pool.query<MatchRow>(
+  const { rows: matchRows } = await queryWithRetry<MatchRow>(
+    pool,
     'SELECT id, title, team_a, team_b, status, last_seq FROM matches ORDER BY created_at ASC'
   );
 
@@ -101,7 +103,8 @@ export async function getBallsSince(
   matchId: string,
   since = 0
 ): Promise<BallRecord[]> {
-  const { rows } = await pool.query<BallRow>(
+  const { rows } = await queryWithRetry<BallRow>(
+    pool,
     `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
             legal, runs_bat, extras, extra_type, wicket, wicket_type,
             batter, bowler, commentary, created_at
@@ -117,14 +120,16 @@ export async function getLatestInningsBalls(
   pool: DbPool,
   matchId: string
 ): Promise<BallRecord[]> {
-  const { rows: latestRows } = await pool.query<{ innings: number }>(
+  const { rows: latestRows } = await queryWithRetry<{ innings: number }>(
+    pool,
     'SELECT innings FROM balls WHERE match_id = $1 ORDER BY seq DESC LIMIT 1',
     [matchId]
   );
   const latestInnings = latestRows[0]?.innings;
   if (latestInnings === undefined) return [];
 
-  const { rows } = await pool.query<BallRow>(
+  const { rows } = await queryWithRetry<BallRow>(
+    pool,
     `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
             legal, runs_bat, extras, extra_type, wicket, wicket_type,
             batter, bowler, commentary, created_at

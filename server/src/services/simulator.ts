@@ -1,4 +1,4 @@
-import type { DbPool } from '../db/pool.js';
+import { getErrorCode, isTransientDbError, sanitizeDbErrorMessage, type DbPool } from '../db/pool.js';
 import type { BallEventPayload } from '../domain/types.js';
 import {
   deriveCursorFromBalls,
@@ -68,9 +68,7 @@ export class MatchSimulator {
     if (this.running) return;
     this.running = true;
     this.timer = setInterval(() => {
-      void this.step().catch((err) => {
-        logger.error({ err, matchId: this.options.matchId }, 'Simulator tick failed');
-      });
+      void this.tick();
     }, this.intervalMs);
     this.timer.unref();
     logger.info(
@@ -88,9 +86,39 @@ export class MatchSimulator {
     logger.info({ matchId: this.options.matchId }, 'Simulator paused');
   }
 
+  /**
+   * Executes one scheduled simulator tick. Never throws or stops the loop on
+   * transient DB errors — logs a warning and skips the tick so the next one retries.
+   */
+  async tick(): Promise<BallEventPayload | null> {
+    try {
+      return await this.step();
+    } catch (err) {
+      if (isTransientDbError(err)) {
+        logger.warn(
+          {
+            matchId: this.options.matchId,
+            code: getErrorCode(err),
+            error: sanitizeDbErrorMessage(err),
+          },
+          'Transient DB error during simulator tick; skipping tick and retrying next interval'
+        );
+        return null;
+      }
+      logger.error(
+        {
+          matchId: this.options.matchId,
+          code: getErrorCode(err),
+          error: sanitizeDbErrorMessage(err),
+        },
+        'Unexpected error during simulator tick; continuing loop'
+      );
+      return null;
+    }
+  }
+
   async step(): Promise<BallEventPayload> {
     if (this.stepping) {
-      // Wait briefly if another step is already committing
       await new Promise((r) => setTimeout(r, 25));
       return this.step();
     }
@@ -105,6 +133,8 @@ export class MatchSimulator {
         this.oversPerInnings,
         this.rng
       );
+      // seq allocation + ball insert happen atomically in one transaction inside insertBallWithSeq
+      // If it fails, this.cursor is NOT advanced so no ball/seq is skipped.
       const event = await insertBallWithSeq(this.pool, this.options.matchId, delivery);
       this.cursor = nextCursor;
 

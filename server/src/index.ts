@@ -1,12 +1,47 @@
 import http from 'node:http';
 import { config } from './config.js';
-import { createPool } from './db/pool.js';
+import {
+  createPool,
+  getErrorCode,
+  isTransientDbError,
+  sanitizeDbErrorMessage,
+} from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
 import { createApp } from './app.js';
 import { logger } from './logger.js';
+
+process.on('unhandledRejection', (reason) => {
+  if (isTransientDbError(reason)) {
+    logger.warn(
+      { code: getErrorCode(reason), error: sanitizeDbErrorMessage(reason) },
+      'Transient DB unhandledRejection (keeping process alive)'
+    );
+    return;
+  }
+  logger.fatal(
+    { err: reason, error: sanitizeDbErrorMessage(reason) },
+    'Unhandled promise rejection; exiting'
+  );
+  process.exit(1);
+});
+
+process.on('uncaughtException', (err) => {
+  if (isTransientDbError(err)) {
+    logger.warn(
+      { code: getErrorCode(err), error: sanitizeDbErrorMessage(err) },
+      'Transient DB uncaughtException (keeping process alive)'
+    );
+    return;
+  }
+  logger.fatal(
+    { err, error: sanitizeDbErrorMessage(err) },
+    'Uncaught exception; exiting'
+  );
+  process.exit(1);
+});
 
 async function main(): Promise<void> {
   const pool = createPool(config.DATABASE_URL);
