@@ -10,20 +10,29 @@ import { createApp } from './app.js';
 
 const testDbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
 
-async function isDbReachable(url: string | undefined): Promise<boolean> {
-  if (!url) return false;
+async function checkDbReachable(url: string | undefined): Promise<{ ok: boolean; reason?: string }> {
+  if (!url) {
+    return { ok: false, reason: 'DATABASE_URL not set' };
+  }
   const probe = createPool(url);
   try {
     await probe.query('SELECT 1');
-    return true;
-  } catch {
-    return false;
+    return { ok: true };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    // Avoid ever printing credentials or full connection strings
+    const safeMsg = rawMsg.replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted-url]');
+    return { ok: false, reason: `cannot connect to database: ${safeMsg}` };
   } finally {
     await probe.end();
   }
 }
 
-const canRunDbTests = await isDbReachable(testDbUrl);
+const dbCheck = await checkDbReachable(testDbUrl);
+if (!dbCheck.ok) {
+  console.warn(`[api.integration.test] Skipping integration tests: ${dbCheck.reason}`);
+}
+const canRunDbTests = dbCheck.ok;
 
 describe.skipIf(!canRunDbTests)('Phase 1 API contract tests (Postgres)', () => {
   let pool: DbPool;

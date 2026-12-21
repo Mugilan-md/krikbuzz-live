@@ -10,7 +10,7 @@ export function createPool(databaseUrl: string): DbPool {
     connectionString: databaseUrl,
     max: 15,
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
+    connectionTimeoutMillis: 15_000,
   });
 }
 
