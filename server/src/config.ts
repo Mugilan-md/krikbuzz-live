@@ -16,7 +16,7 @@ const envSchema = z.object({
   GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
   ADMIN_EMAIL: z.string().email().default('admin@krikbuzz.local'),
   ADMIN_PASSWORD: z.string().min(8).default('admin12345'),
-  SIM_INTERVAL_MS: z.coerce.number().int().min(100).max(3000).default(2000),
+  SIM_INTERVAL_MS: z.coerce.number().int().min(100).max(3000).default(1800),
   SIM_OVERS_PER_INNINGS: z.coerce.number().int().min(1).max(50).default(5),
   REDIS_URL: z.string().optional().default(''),
   VAPID_PUBLIC_KEY: z.string().optional().default(''),

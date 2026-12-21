@@ -1,5 +1,5 @@
 import type { DbPool } from '../db/pool.js';
-import { queryWithRetry, withTransaction } from '../db/pool.js';
+import { queryWithRetry, withDbRetry } from '../db/pool.js';
 import type {
   BallEventPayload,
   BallRecord,
@@ -208,7 +208,10 @@ export function toBallEventPayload(
 }
 
 /**
- * Allocates seq strictly inside a transaction via UPDATE matches SET last_seq = last_seq + 1.
+ * Allocates seq and inserts the ball atomically in ONE SQL statement (CTE),
+ * cutting remote DB round-trips from 4 (BEGIN/UPDATE/INSERT/COMMIT) to 1 while
+ * guaranteeing strictly increasing seq with zero gaps or duplicates.
+ *
  * When `previousScoreboard` is supplied, updates the score in O(1) without reloading
  * all balls of the innings from Postgres.
  */
@@ -218,29 +221,29 @@ export async function insertBallWithSeq(
   delivery: DeliveryInput,
   previousScoreboard?: ScoreboardState | null
 ): Promise<{ event: BallEventPayload; scoreboard: ScoreboardState }> {
-  return withTransaction(pool, async (client) => {
-    const seqRes = await client.query<{ last_seq: number }>(
-      'UPDATE matches SET last_seq = last_seq + 1 WHERE id = $1 RETURNING last_seq',
-      [matchId]
-    );
-    const seqRow = seqRes.rows[0];
-    if (!seqRow) {
-      throw new AppError(404, 'match_not_found', `Match '${matchId}' not found`);
-    }
-    const seq = seqRow.last_seq;
-
-    const insertRes = await client.query<BallRow>(
-      `INSERT INTO balls (
+  return withDbRetry(async () => {
+    const insertRes = await pool.query<BallRow>(
+      `WITH next_seq AS (
+         UPDATE matches
+         SET last_seq = last_seq + 1
+         WHERE id = $1
+         RETURNING id AS match_id, last_seq
+       )
+       INSERT INTO balls (
          match_id, seq, innings, over, ball_in_over, delivery_in_over,
          legal, runs_bat, extras, extra_type, wicket, wicket_type,
          batter, bowler, commentary
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       )
+       SELECT
+         next_seq.match_id, next_seq.last_seq, $2, $3, $4, $5,
+         $6, $7, $8, $9, $10, $11,
+         $12, $13, $14
+       FROM next_seq
        RETURNING id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
                  legal, runs_bat, extras, extra_type, wicket, wicket_type,
                  batter, bowler, commentary, created_at`,
       [
         matchId,
-        seq,
         delivery.innings,
         delivery.over,
         delivery.ballInOver,
@@ -257,13 +260,18 @@ export async function insertBallWithSeq(
       ]
     );
 
-    const ball = mapBallRow(insertRes.rows[0]!);
+    const row = insertRes.rows[0];
+    if (!row) {
+      throw new AppError(404, 'match_not_found', `Match '${matchId}' not found`);
+    }
+
+    const ball = mapBallRow(row);
 
     let scoreboard: ScoreboardState;
     if (previousScoreboard !== undefined) {
       scoreboard = applyBallToScoreboard(previousScoreboard, ball);
     } else {
-      const inningsRes = await client.query<BallRow>(
+      const inningsRes = await pool.query<BallRow>(
         `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
                 legal, runs_bat, extras, extra_type, wicket, wicket_type,
                 batter, bowler, commentary, created_at

@@ -74,78 +74,36 @@ describe('DB pool & simulator resilience', () => {
         if (sql.includes('SELECT innings FROM balls')) {
           return { rows: [] };
         }
-        return { rows: [] };
-      }),
-      connect: vi.fn(async () => {
-        // Fail all retry attempts during the first tick so tick() itself catches it
-        if (shouldFail) {
-          throw econnreset;
+        if (sql.includes('WITH next_seq AS')) {
+          if (shouldFail) {
+            throw econnreset;
+          }
+          nextSeq += 1;
+          return {
+            rows: [
+              {
+                id: String(nextSeq),
+                match_id: 'demo',
+                seq: nextSeq,
+                innings: 1,
+                over: 1,
+                ball_in_over: 1,
+                delivery_in_over: 1,
+                legal: true,
+                runs_bat: 1,
+                extras: 0,
+                extra_type: null,
+                wicket: false,
+                wicket_type: null,
+                batter: 'Aarav Rao',
+                bowler: 'Mohit Kapoor',
+                commentary: null,
+                created_at: new Date('2026-01-01T00:00:00.000Z'),
+              },
+            ],
+          };
         }
-        let committedSeq = 0;
-        return {
-          query: vi.fn(async (sql: string) => {
-            if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
-              return { rows: [] };
-            }
-            if (sql.includes('UPDATE matches SET last_seq = last_seq + 1')) {
-              nextSeq += 1;
-              committedSeq = nextSeq;
-              return { rows: [{ last_seq: committedSeq }] };
-            }
-            if (sql.includes('INSERT INTO balls')) {
-              return {
-                rows: [
-                  {
-                    id: '1',
-                    match_id: 'demo',
-                    seq: committedSeq,
-                    innings: 1,
-                    over: 1,
-                    ball_in_over: 1,
-                    delivery_in_over: 1,
-                    legal: true,
-                    runs_bat: 1,
-                    extras: 0,
-                    extra_type: null,
-                    wicket: false,
-                    wicket_type: null,
-                    batter: 'Aarav Rao',
-                    bowler: 'Mohit Kapoor',
-                    commentary: null,
-                    created_at: new Date('2026-01-01T00:00:00.000Z'),
-                  },
-                ],
-              };
-            }
-            if (sql.includes('FROM balls')) {
-              return {
-                rows: [
-                  {
-                    id: '1',
-                    match_id: 'demo',
-                    seq: committedSeq,
-                    innings: 1,
-                    over: 1,
-                    ball_in_over: 1,
-                    delivery_in_over: 1,
-                    legal: true,
-                    runs_bat: 1,
-                    extras: 0,
-                    extra_type: null,
-                    wicket: false,
-                    wicket_type: null,
-                    batter: 'Aarav Rao',
-                    bowler: 'Mohit Kapoor',
-                    commentary: null,
-                    created_at: new Date('2026-01-01T00:00:00.000Z'),
-                  },
-                ],
-              };
-            }
-            return { rows: [] };
-          }),
-          release: vi.fn(),
-        };
+        return { rows: [] };
       }),
     } as unknown as DbPool;
 

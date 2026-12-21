@@ -17,60 +17,43 @@ function createMockPool() {
   let fullInningsSelects = 0;
 
   // Use plain functions instead of vi.fn() so mock call history doesn't retain 2,100 ticks in RAM
-  const release = () => {};
   const pool = {
-    query: async (sql: string) => {
+    query: async (sql: string, values?: unknown[]) => {
       if (sql.includes('SELECT innings FROM balls')) {
         return { rows: [] };
       }
+      if (sql.includes('WITH next_seq AS')) {
+        nextSeq += 1;
+        const v = values ?? [];
+        return {
+          rows: [
+            {
+              id: String(nextSeq),
+              match_id: v[0],
+              seq: nextSeq,
+              innings: v[1],
+              over: v[2],
+              ball_in_over: v[3],
+              delivery_in_over: v[4],
+              legal: v[5],
+              runs_bat: v[6],
+              extras: v[7],
+              extra_type: v[8],
+              wicket: v[9],
+              wicket_type: v[10],
+              batter: v[11],
+              bowler: v[12],
+              commentary: v[13],
+              created_at: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        };
+      }
+      if (sql.includes('SELECT') && sql.includes('FROM balls')) {
+        fullInningsSelects += 1;
+        return { rows: [] };
+      }
       return { rows: [] };
-    },
-    connect: async () => {
-      let currentSeq = 0;
-      return {
-        query: async (sql: string, values?: unknown[]) => {
-          if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
-            return { rows: [] };
-          }
-          if (sql.includes('UPDATE matches SET last_seq = last_seq + 1')) {
-            nextSeq += 1;
-            currentSeq = nextSeq;
-            return { rows: [{ last_seq: currentSeq }] };
-          }
-          if (sql.includes('INSERT INTO balls')) {
-            const v = values ?? [];
-            return {
-              rows: [
-                {
-                  id: String(currentSeq),
-                  match_id: v[0],
-                  seq: v[1],
-                  innings: v[2],
-                  over: v[3],
-                  ball_in_over: v[4],
-                  delivery_in_over: v[5],
-                  legal: v[6],
-                  runs_bat: v[7],
-                  extras: v[8],
-                  extra_type: v[9],
-                  wicket: v[10],
-                  wicket_type: v[11],
-                  batter: v[12],
-                  bowler: v[13],
-                  commentary: v[14],
-                  created_at: '2026-01-01T00:00:00.000Z',
-                },
-              ],
-            };
-          }
-          if (sql.includes('SELECT') && sql.includes('FROM balls')) {
-            fullInningsSelects += 1;
-            return { rows: [] };
-          }
-          return { rows: [] };
-        },
-        release,
-      };
     },
   } as unknown as DbPool;
 
@@ -136,44 +119,39 @@ describe('MatchSimulator memory & concurrency safety', () => {
     });
 
     const mock = createMockPool();
-    let connectCount = 0;
-    mock.pool.connect = async () => {
-      connectCount += 1;
-      await commitGate;
-      return {
-        query: async (sql: string, values?: unknown[]) => {
-          if (sql.includes('UPDATE matches')) return { rows: [{ last_seq: 1 }] };
-          if (sql.includes('INSERT INTO balls')) {
-            const v = values ?? [];
-            return {
-              rows: [
-                {
-                  id: '1',
-                  match_id: v[0],
-                  seq: 1,
-                  innings: v[2],
-                  over: v[3],
-                  ball_in_over: v[4],
-                  delivery_in_over: v[5],
-                  legal: v[6],
-                  runs_bat: v[7],
-                  extras: v[8],
-                  extra_type: v[9],
-                  wicket: v[10],
-                  wicket_type: v[11],
-                  batter: v[12],
-                  bowler: v[13],
-                  commentary: null,
-                  created_at: '2026-01-01T00:00:00.000Z',
-                },
-              ],
-            };
-          }
-          return { rows: [] };
-        },
-        release: () => {},
-      } as unknown as Awaited<ReturnType<DbPool['connect']>>;
-    };
+    let queryCount = 0;
+    const origQuery = mock.pool.query;
+    mock.pool.query = (async (sql: string, values?: unknown[]) => {
+      if (sql.includes('WITH next_seq AS')) {
+        queryCount += 1;
+        await commitGate;
+        const v = values ?? [];
+        return {
+          rows: [
+            {
+              id: '1',
+              match_id: v[0],
+              seq: 1,
+              innings: v[1],
+              over: v[2],
+              ball_in_over: v[3],
+              delivery_in_over: v[4],
+              legal: v[5],
+              runs_bat: v[6],
+              extras: v[7],
+              extra_type: v[8],
+              wicket: v[9],
+              wicket_type: v[10],
+              batter: v[11],
+              bowler: v[12],
+              commentary: null,
+              created_at: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        };
+      }
+      return origQuery(sql as never, values as never);
+    }) as DbPool['query'];
 
     const sim = new MatchSimulator(mock.pool, {
       matchId: 'demo',
@@ -195,7 +173,7 @@ describe('MatchSimulator memory & concurrency safety', () => {
     expect(r1.seq).toBe(1);
     expect(r2.seq).toBe(1);
     expect(r3.seq).toBe(1);
-    expect(connectCount).toBe(1);
+    expect(queryCount).toBe(1);
   });
 
   it('runs 2000 ticks with flat heapUsed and zero full-innings DB reloads', async () => {

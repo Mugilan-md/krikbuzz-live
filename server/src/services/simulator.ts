@@ -22,18 +22,21 @@ export interface SimulatorOptions {
   intervalMs: number;
   oversPerInnings: number;
   rng?: Rng;
+  now?: () => number;
   onBall?: BallListener;
 }
 
 export class MatchSimulator {
   private cursor: SimulatorCursor | null = null;
   private scoreboard: ScoreboardState | null = null;
-  private timer: NodeJS.Timeout | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private nextTickAt = 0;
   private running = false;
   private inFlightPromise: Promise<BallEventPayload> | null = null;
   private readonly intervalMs: number;
   private readonly oversPerInnings: number;
   private readonly rng: Rng;
+  private readonly now: () => number;
   private readonly listeners = new Set<BallListener>();
 
   constructor(
@@ -43,6 +46,7 @@ export class MatchSimulator {
     this.intervalMs = Math.min(options.intervalMs, 3000);
     this.oversPerInnings = options.oversPerInnings;
     this.rng = options.rng ?? Math.random;
+    this.now = options.now ?? (() => Date.now());
     if (options.onBall) {
       this.listeners.add(options.onBall);
     }
@@ -79,30 +83,42 @@ export class MatchSimulator {
   }
 
   /**
-   * Starts a strictly non-overlapping self-scheduling setTimeout loop.
-   * Never uses setInterval, so slow DB calls or retries can never stack up ticks.
+   * Starts a fixed-rate, drift-compensated, strictly non-overlapping setTimeout loop.
+   * Each tick is scheduled relative to the previous scheduled slot (not completion time),
+   * so DB latency does not drift the cadence. If a tick overruns its slot, the next tick
+   * fires immediately (delay = 0) after it finishes — never overlapping.
    */
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.scheduleNextTick();
+    this.nextTickAt = this.now() + this.intervalMs;
+    this.scheduleAt(this.intervalMs);
     logger.info(
       { matchId: this.options.matchId, intervalMs: this.intervalMs },
-      'Simulator started (non-overlapping setTimeout loop)'
+      'Simulator started (fixed-rate drift-compensated loop)'
     );
   }
 
-  private scheduleNextTick(): void {
+  private scheduleAt(delayMs: number): void {
     if (!this.running || this.timer) return;
+    const safeDelay = Math.max(0, Math.round(delayMs));
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.tick().finally(() => {
-        if (this.running) {
-          this.scheduleNextTick();
+        if (!this.running) return;
+        const currentNow = this.now();
+        this.nextTickAt += this.intervalMs;
+        let nextDelay = this.nextTickAt - currentNow;
+        if (nextDelay < 0) {
+          // Tick overran its slot: start the next one immediately and re-anchor
+          // to prevent an unbounded burst of catch-up ticks after a long stall.
+          this.nextTickAt = currentNow;
+          nextDelay = 0;
         }
+        this.scheduleAt(nextDelay);
       });
-    }, this.intervalMs);
-    this.timer.unref();
+    }, safeDelay);
+    this.timer.unref?.();
   }
 
   pause(): void {
@@ -172,8 +188,8 @@ export class MatchSimulator {
       this.rng
     );
 
-    // seq allocation + ball insert happen atomically in one transaction inside insertBallWithSeq.
-    // Scoreboard is updated incrementally in O(1) using previousScoreboard (no full-innings SELECT).
+    // seq allocation + ball insert happen atomically in one SQL statement (CTE).
+    // Scoreboard is updated incrementally in O(1) using previousScoreboard.
     // On failure, neither cursor nor scoreboard is mutated so no ball/seq is skipped.
     const { event, scoreboard } = await insertBallWithSeq(
       this.pool,
@@ -189,7 +205,7 @@ export class MatchSimulator {
     // and load tests measure true broadcast latency rather than DB clock skew.
     const broadcastEvent: BallEventPayload = {
       ...event,
-      ts: new Date().toISOString(),
+      ts: new Date(this.now()).toISOString(),
     };
 
     for (const listener of this.listeners) {
