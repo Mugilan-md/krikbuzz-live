@@ -1,0 +1,22 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build": "npm --workspace=client run build && npm --workspace=server run build",
+    "build:client": "npm --workspace=client run build",
+    "build:server": "npm --workspace=server run build",
+    "dev": "npm --workspace=server run dev",
+    "dev:client": "npm --workspace=client run dev",
+    "start": "npm --workspace=server run start",
+    "test": "npm --workspace=server run test",
+    "typecheck": "npm --workspace=server run typecheck && npm --workspace=client run typecheck"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

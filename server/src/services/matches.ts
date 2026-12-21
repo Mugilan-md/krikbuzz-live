@@ -1,0 +1,226 @@
+import type { DbPool } from '../db/pool.js';
+import { withTransaction } from '../db/pool.js';
+import type {
+  BallEventPayload,
+  BallRecord,
+  DeliveryInput,
+  ExtraType,
+  MatchSummary,
+  WicketType,
+} from '../domain/types.js';
+import { computeScoreboard, toScoreSnapshot } from '../domain/scoreboard.js';
+import { AppError } from '../errors.js';
+
+interface MatchRow {
+  id: string;
+  title: string;
+  team_a: string;
+  team_b: string;
+  status: string;
+  last_seq: number;
+}
+
+interface BallRow {
+  id: string;
+  match_id: string;
+  seq: number;
+  innings: number;
+  over: number;
+  ball_in_over: number;
+  delivery_in_over: number;
+  legal: boolean;
+  runs_bat: number;
+  extras: number;
+  extra_type: ExtraType;
+  wicket: boolean;
+  wicket_type: WicketType;
+  batter: string;
+  bowler: string;
+  commentary: string | null;
+  created_at: Date | string;
+}
+
+function mapBallRow(row: BallRow): BallRecord {
+  return {
+    id: row.id,
+    matchId: row.match_id,
+    seq: row.seq,
+    innings: row.innings,
+    over: row.over,
+    ballInOver: row.ball_in_over,
+    deliveryInOver: row.delivery_in_over,
+    legal: row.legal,
+    runsBat: row.runs_bat,
+    extras: row.extras,
+    extraType: row.extra_type,
+    wicket: row.wicket,
+    wicketType: row.wicket_type,
+    batter: row.batter,
+    bowler: row.bowler,
+    commentary: row.commentary,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+  };
+}
+
+export async function getMatchRow(pool: DbPool, matchId: string): Promise<MatchRow> {
+  const { rows } = await pool.query<MatchRow>(
+    'SELECT id, title, team_a, team_b, status, last_seq FROM matches WHERE id = $1',
+    [matchId]
+  );
+  const match = rows[0];
+  if (!match) {
+    throw new AppError(404, 'match_not_found', `Match '${matchId}' not found`);
+  }
+  return match;
+}
+
+export async function listMatches(pool: DbPool): Promise<MatchSummary[]> {
+  const { rows: matchRows } = await pool.query<MatchRow>(
+    'SELECT id, title, team_a, team_b, status, last_seq FROM matches ORDER BY created_at ASC'
+  );
+
+  const summaries: MatchSummary[] = [];
+  for (const m of matchRows) {
+    const balls = await getBallsSince(pool, m.id, 0);
+    const scoreboard = computeScoreboard(balls);
+    summaries.push({
+      id: m.id,
+      title: m.title,
+      teamA: m.team_a,
+      teamB: m.team_b,
+      status: m.status,
+      lastSeq: m.last_seq,
+      score: toScoreSnapshot(scoreboard),
+    });
+  }
+  return summaries;
+}
+
+export async function getBallsSince(
+  pool: DbPool,
+  matchId: string,
+  since = 0
+): Promise<BallRecord[]> {
+  const { rows } = await pool.query<BallRow>(
+    `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
+            legal, runs_bat, extras, extra_type, wicket, wicket_type,
+            batter, bowler, commentary, created_at
+     FROM balls
+     WHERE match_id = $1 AND seq > $2
+     ORDER BY seq ASC`,
+    [matchId, since]
+  );
+  return rows.map(mapBallRow);
+}
+
+export async function getLatestInningsBalls(
+  pool: DbPool,
+  matchId: string
+): Promise<BallRecord[]> {
+  const { rows: latestRows } = await pool.query<{ innings: number }>(
+    'SELECT innings FROM balls WHERE match_id = $1 ORDER BY seq DESC LIMIT 1',
+    [matchId]
+  );
+  const latestInnings = latestRows[0]?.innings;
+  if (latestInnings === undefined) return [];
+
+  const { rows } = await pool.query<BallRow>(
+    `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
+            legal, runs_bat, extras, extra_type, wicket, wicket_type,
+            batter, bowler, commentary, created_at
+     FROM balls
+     WHERE match_id = $1 AND innings = $2
+     ORDER BY seq ASC`,
+    [matchId, latestInnings]
+  );
+  return rows.map(mapBallRow);
+}
+
+export function toBallEventPayload(
+  ball: BallRecord,
+  score: ReturnType<typeof toScoreSnapshot>
+): BallEventPayload {
+  return {
+    type: 'ball',
+    seq: ball.seq,
+    matchId: ball.matchId,
+    innings: ball.innings,
+    over: ball.over,
+    ball: ball.ballInOver,
+    deliveryInOver: ball.deliveryInOver,
+    legal: ball.legal,
+    runs: ball.runsBat,
+    extras: ball.extras,
+    extraType: ball.extraType,
+    wicket: ball.wicket,
+    wicketType: ball.wicketType,
+    batter: ball.batter,
+    bowler: ball.bowler,
+    commentary: ball.commentary,
+    score,
+    ts: ball.createdAt,
+  };
+}
+
+/**
+ * Allocates seq strictly inside a transaction via UPDATE matches SET last_seq = last_seq + 1.
+ */
+export async function insertBallWithSeq(
+  pool: DbPool,
+  matchId: string,
+  delivery: DeliveryInput
+): Promise<BallEventPayload> {
+  return withTransaction(pool, async (client) => {
+    const seqRes = await client.query<{ last_seq: number }>(
+      'UPDATE matches SET last_seq = last_seq + 1 WHERE id = $1 RETURNING last_seq',
+      [matchId]
+    );
+    const seqRow = seqRes.rows[0];
+    if (!seqRow) {
+      throw new AppError(404, 'match_not_found', `Match '${matchId}' not found`);
+    }
+    const seq = seqRow.last_seq;
+
+    const insertRes = await client.query<BallRow>(
+      `INSERT INTO balls (
+         match_id, seq, innings, over, ball_in_over, delivery_in_over,
+         legal, runs_bat, extras, extra_type, wicket, wicket_type,
+         batter, bowler, commentary
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       RETURNING id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
+                 legal, runs_bat, extras, extra_type, wicket, wicket_type,
+                 batter, bowler, commentary, created_at`,
+      [
+        matchId,
+        seq,
+        delivery.innings,
+        delivery.over,
+        delivery.ballInOver,
+        delivery.deliveryInOver,
+        delivery.legal,
+        delivery.runsBat,
+        delivery.extras,
+        delivery.extraType,
+        delivery.wicket,
+        delivery.wicketType,
+        delivery.batter,
+        delivery.bowler,
+        null,
+      ]
+    );
+
+    const ball = mapBallRow(insertRes.rows[0]!);
+
+    const inningsRes = await client.query<BallRow>(
+      `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
+              legal, runs_bat, extras, extra_type, wicket, wicket_type,
+              batter, bowler, commentary, created_at
+       FROM balls
+       WHERE match_id = $1 AND innings = $2
+       ORDER BY seq ASC`,
+      [matchId, delivery.innings]
+    );
+    const scoreboard = computeScoreboard(inningsRes.rows.map(mapBallRow), delivery.innings);
+    return toBallEventPayload(ball, toScoreSnapshot(scoreboard));
+  });
+}
