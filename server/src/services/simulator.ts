@@ -185,14 +185,21 @@ export class MatchSimulator {
     this.cursor = nextCursor;
     this.scoreboard = scoreboard;
 
+    // Stamp live broadcast time on the server clock (after DB commit) so clients
+    // and load tests measure true broadcast latency rather than DB clock skew.
+    const broadcastEvent: BallEventPayload = {
+      ...event,
+      ts: new Date().toISOString(),
+    };
+
     for (const listener of this.listeners) {
       try {
-        listener(event);
+        listener(broadcastEvent);
       } catch (err) {
         logger.error({ err }, 'Simulator ball listener failed');
       }
     }
 
-    return event;
+    return broadcastEvent;
   }
 }

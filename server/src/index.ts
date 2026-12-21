@@ -10,6 +10,7 @@ import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
+import { WsHub } from './ws/hub.js';
 import { createApp } from './app.js';
 import { logger } from './logger.js';
 
@@ -55,11 +56,18 @@ async function main(): Promise<void> {
     oversPerInnings: config.SIM_OVERS_PER_INNINGS,
   });
   await demoSimulator.initFromDb();
-  demoSimulator.start();
 
   const simulators = new Map<string, MatchSimulator>([[DEMO_MATCH.id, demoSimulator]]);
   const app = createApp({ pool, config, simulators });
   const server = http.createServer(app);
+  const wsHub = new WsHub(server, pool);
+
+  // Hot path: broadcast immediately after DB commit, zero DB/LLM calls
+  demoSimulator.onBall((event) => {
+    wsHub.broadcastBall(event.matchId, event);
+  });
+
+  demoSimulator.start();
 
   server.listen(config.PORT, () => {
     logger.info(
@@ -78,6 +86,7 @@ async function main(): Promise<void> {
         heapTotalMB: toMB(m.heapTotal),
         rssMB: toMB(m.rss),
         externalMB: toMB(m.external),
+        wsClients: wsHub.getConnectionCount(),
       },
       'Memory usage'
     );
@@ -88,6 +97,7 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'Shutting down');
     clearInterval(memTimer);
     demoSimulator.pause();
+    await wsHub.close();
     server.close(async () => {
       await pool.end();
       process.exit(0);
