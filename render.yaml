@@ -9,9 +9,9 @@ services:
       - key: NODE_ENV
         value: production
       - key: SIM_INTERVAL_MS
-        value: 1800
+        value: "1800"
       - key: SIM_OVERS_PER_INNINGS
-        value: 5
+        value: "5"
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET
