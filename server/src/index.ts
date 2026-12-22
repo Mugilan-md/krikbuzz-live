@@ -69,9 +69,9 @@ async function main(): Promise<void> {
 
   demoSimulator.start();
 
-  server.listen(config.PORT, () => {
+  server.listen(config.PORT, '0.0.0.0', () => {
     logger.info(
-      { port: config.PORT, env: config.NODE_ENV, simIntervalMs: config.SIM_INTERVAL_MS },
+      { host: '0.0.0.0', port: config.PORT, env: config.NODE_ENV, simIntervalMs: config.SIM_INTERVAL_MS },
       'Krikbuzz Live server listening'
     );
   });

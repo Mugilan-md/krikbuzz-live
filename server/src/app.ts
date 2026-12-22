@@ -27,6 +27,7 @@ export function createApp(deps: AppDependencies): Express {
   const { pool, config, simulators, clientDistPath = defaultClientDist } = deps;
   const app = express();
 
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(
     helmet({
