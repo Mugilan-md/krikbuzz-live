@@ -219,6 +219,7 @@ export function generateNextDelivery(
 ): { delivery: DeliveryInput; nextCursor: SimulatorCursor } {
   const { batting, bowling } = getTeamsForInnings(cursor.innings);
   const batter = batting.batters[cursor.strikerIndex] ?? batting.batters[0]!;
+  const nonStriker = batting.batters[cursor.nonStrikerIndex] ?? batting.batters[1] ?? batting.batters[0]!;
   const bowler = bowling.bowlers[cursor.bowlerIndex % bowling.bowlers.length] ?? bowling.bowlers[0]!;
 
   const outcome = pickOutcome(rng);
@@ -240,6 +241,7 @@ export function generateNextDelivery(
     wicket: outcome.wicket,
     wicketType: outcome.wicketType,
     batter,
+    nonStriker,
     bowler,
   };
 

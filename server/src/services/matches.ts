@@ -283,8 +283,13 @@ export async function insertBallWithSeq(
       scoreboard = computeScoreboard(inningsRes.rows.map(mapBallRow), delivery.innings);
     }
 
+    const event = toBallEventPayload(ball, toScoreSnapshot(scoreboard));
+    if (delivery.nonStriker) {
+      event.nonStriker = delivery.nonStriker;
+    }
+
     return {
-      event: toBallEventPayload(ball, toScoreSnapshot(scoreboard)),
+      event,
       scoreboard,
     };
   });

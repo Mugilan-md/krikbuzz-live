@@ -40,6 +40,7 @@ export function MatchCentreView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<MatchTab>('live');
+  const [nonStriker, setNonStriker] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const lastAnnouncedAtRef = useRef<number>(0);
@@ -58,6 +59,8 @@ export function MatchCentreView({
           : ballsRes.balls;
       setMatchState(stateRes);
       setBalls(trimmed);
+      const latestWithNonStriker = [...trimmed].reverse().find((b) => Boolean(b.nonStriker));
+      setNonStriker(latestWithNonStriker?.nonStriker ?? null);
       const highestSeq = trimmed.reduce((acc, b) => Math.max(acc, b.seq), stateRes.lastSeq);
       setInitialLastSeq(highestSeq);
       setReadyForSocket(true);
@@ -78,6 +81,10 @@ export function MatchCentreView({
       const next = [...prev, ball];
       return next.length > MAX_FEED_BALLS ? next.slice(next.length - MAX_FEED_BALLS) : next;
     });
+
+    if (ball.nonStriker) {
+      setNonStriker(ball.nonStriker);
+    }
 
     setMatchState((prev) => {
       if (!prev) return prev;
@@ -182,6 +189,7 @@ export function MatchCentreView({
         teamB={matchState.match.teamB}
         score={score}
         striker={matchState.striker}
+        nonStriker={nonStriker}
         bowler={matchState.bowler}
         thisOverBalls={thisOverBalls}
         connectionState={connectionState}

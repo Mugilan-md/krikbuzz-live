@@ -78,6 +78,7 @@ export interface DeliveryInput {
   wicket: boolean;
   wicketType: WicketType;
   batter: string;
+  nonStriker?: string;
   bowler: string;
 }
 
@@ -96,6 +97,7 @@ export interface BallEventPayload {
   wicket: boolean;
   wicketType: WicketType;
   batter: string;
+  nonStriker?: string;
   bowler: string;
   commentary: string | null;
   score: ScoreSnapshot;

@@ -26,6 +26,7 @@ export interface BallMessage {
   wicket: boolean;
   wicketType: 'bowled' | 'caught' | 'lbw' | 'run-out' | 'stumped' | null;
   batter: string;
+  nonStriker?: string;
   bowler: string;
   commentary: string | null;
   score: ScoreSnapshot;
