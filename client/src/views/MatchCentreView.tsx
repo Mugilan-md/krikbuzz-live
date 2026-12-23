@@ -24,6 +24,8 @@ interface MatchCentreViewProps {
 }
 
 const ANNOUNCE_THROTTLE_MS = 3500;
+const INITIAL_BALL_WINDOW = 200;
+const MAX_FEED_BALLS = 300;
 
 export function MatchCentreView({
   matchId,
@@ -47,13 +49,16 @@ export function MatchCentreView({
     setError(null);
     setReadyForSocket(false);
     try {
-      const [stateRes, ballsRes] = await Promise.all([
-        apiGetMatchState(matchId),
-        apiGetMatchBalls(matchId, 0),
-      ]);
+      const stateRes = await apiGetMatchState(matchId);
+      const since = Math.max(0, stateRes.lastSeq - INITIAL_BALL_WINDOW);
+      const ballsRes = await apiGetMatchBalls(matchId, since);
+      const trimmed =
+        ballsRes.balls.length > MAX_FEED_BALLS
+          ? ballsRes.balls.slice(ballsRes.balls.length - MAX_FEED_BALLS)
+          : ballsRes.balls;
       setMatchState(stateRes);
-      setBalls(ballsRes.balls);
-      const highestSeq = ballsRes.balls.reduce((acc, b) => Math.max(acc, b.seq), stateRes.lastSeq);
+      setBalls(trimmed);
+      const highestSeq = trimmed.reduce((acc, b) => Math.max(acc, b.seq), stateRes.lastSeq);
       setInitialLastSeq(highestSeq);
       setReadyForSocket(true);
     } catch (err) {
@@ -70,7 +75,8 @@ export function MatchCentreView({
   const handleBall = useCallback((ball: BallMessage) => {
     setBalls((prev) => {
       if (prev.some((b) => b.seq === ball.seq)) return prev;
-      return [...prev, ball];
+      const next = [...prev, ball];
+      return next.length > MAX_FEED_BALLS ? next.slice(next.length - MAX_FEED_BALLS) : next;
     });
 
     setMatchState((prev) => {
