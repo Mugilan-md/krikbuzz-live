@@ -1,0 +1,119 @@
+import { getStoredToken } from './auth';
+import type {
+  AuthResponse,
+  BallsResponse,
+  MatchStateResponse,
+  MatchSummary,
+  PublicUser,
+  SimulateResponse,
+} from './types';
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function apiFetch<T>(
+  path: string,
+  options: RequestInit & { token?: string | null } = {}
+): Promise<T> {
+  const { token, headers, ...rest } = options;
+  const authToken = token !== undefined ? token : getStoredToken();
+
+  const mergedHeaders = new Headers(headers);
+  if (rest.body && !mergedHeaders.has('Content-Type')) {
+    mergedHeaders.set('Content-Type', 'application/json');
+  }
+  if (authToken) {
+    mergedHeaders.set('Authorization', `Bearer ${authToken}`);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...rest,
+      headers: mergedHeaders,
+    });
+  } catch {
+    throw new ApiError(0, 'network_error', 'Network error — check your connection and retry.');
+  }
+
+  const text = await res.text();
+  let json: unknown = null;
+  if (text) {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+  }
+
+  if (!res.ok) {
+    const errObj = json as { error?: string; message?: string } | null;
+    throw new ApiError(
+      res.status,
+      errObj?.error ?? 'request_failed',
+      errObj?.message ?? `Request failed (${res.status})`
+    );
+  }
+
+  return json as T;
+}
+
+export function apiSignup(payload: {
+  email: string;
+  password: string;
+  name: string;
+}): Promise<AuthResponse> {
+  return apiFetch<AuthResponse>('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    token: null,
+  });
+}
+
+export function apiLogin(payload: {
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return apiFetch<AuthResponse>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    token: null,
+  });
+}
+
+export function apiGetMe(token?: string | null): Promise<{ user: PublicUser }> {
+  return apiFetch<{ user: PublicUser }>('/api/me', { token });
+}
+
+export function apiGetMatches(): Promise<{ matches: MatchSummary[] }> {
+  return apiFetch<{ matches: MatchSummary[] }>('/api/matches');
+}
+
+export function apiGetMatchState(matchId: string): Promise<MatchStateResponse> {
+  return apiFetch<MatchStateResponse>(`/api/matches/${encodeURIComponent(matchId)}/state`);
+}
+
+export function apiGetMatchBalls(matchId: string, since = 0): Promise<BallsResponse> {
+  return apiFetch<BallsResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/balls?since=${encodeURIComponent(String(since))}`
+  );
+}
+
+export function apiSimulate(
+  matchId: string,
+  action: 'step' | 'start' | 'pause'
+): Promise<SimulateResponse> {
+  return apiFetch<SimulateResponse>(`/api/matches/${encodeURIComponent(matchId)}/simulate`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  });
+}
