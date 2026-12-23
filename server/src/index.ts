@@ -10,7 +10,10 @@ import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
-import { handleBallForOverScoring } from './services/predictions.js';
+import {
+  handleBallForOverScoring,
+  sweepUnscoredPredictions,
+} from './services/predictions.js';
 import { WsHub } from './ws/hub.js';
 import { createApp } from './app.js';
 import { logger } from './logger.js';
@@ -76,6 +79,24 @@ async function main(): Promise<void> {
 
   demoSimulator.start();
 
+  // Catch-up prediction sweeper: run once on boot and every 30s (non-overlapping)
+  const broadcastEvent = (matchId: string, payload: Record<string, unknown>) => {
+    wsHub.broadcastEvent(matchId, payload);
+  };
+  let sweepInFlight = false;
+  const runSweep = () => {
+    if (sweepInFlight) return;
+    sweepInFlight = true;
+    void sweepUnscoredPredictions(pool, config.SIM_OVERS_PER_INNINGS, broadcastEvent).finally(
+      () => {
+        sweepInFlight = false;
+      }
+    );
+  };
+  runSweep();
+  const sweepTimer = setInterval(runSweep, 30_000);
+  sweepTimer.unref();
+
   server.listen(config.PORT, '0.0.0.0', () => {
     logger.info(
       { host: '0.0.0.0', port: config.PORT, env: config.NODE_ENV, simIntervalMs: config.SIM_INTERVAL_MS },
@@ -103,6 +124,7 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'Shutting down');
     clearInterval(memTimer);
+    clearInterval(sweepTimer);
     demoSimulator.pause();
     await wsHub.close();
     server.close(async () => {

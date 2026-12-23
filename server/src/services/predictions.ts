@@ -91,8 +91,10 @@ async function computeCurrentTargetInTxn(
   const completedOvers = Math.floor(legalBalls / 6);
   const inningsEndedByWickets = wickets >= 10;
   const inningsEndedByOvers = completedOvers >= oversPerInnings && legalBalls % 6 === 0;
+  // When the final over of an innings has started, roll the target to (innings + 1, 1)
+  const inOrPastLastOver = latest.max_over >= oversPerInnings;
 
-  if (inningsEndedByWickets || inningsEndedByOvers) {
+  if (inningsEndedByWickets || inningsEndedByOvers || inOrPastLastOver) {
     return { nextInnings: latest.innings + 1, nextOver: 1 };
   }
 
@@ -143,6 +145,15 @@ export async function placePrediction(
         matchId,
         oversPerInnings
       );
+
+      // Reject overs beyond the innings limit explicitly with a clear message
+      if (over > oversPerInnings) {
+        throw new AppError(
+          400,
+          'invalid_over',
+          `Over ${over} exceeds the ${oversPerInnings}-over limit per innings. Expected innings ${nextInnings}, over ${nextOver}.`
+        );
+      }
 
       // Already started or in the past -> over_locked (409)
       if (
@@ -306,6 +317,130 @@ export async function getMyPredictions(
     [matchId, userId]
   );
   return rows.map(mapPredictionRow);
+}
+
+export interface SweepResult {
+  scoredOvers: number;
+  scoredPredictions: number;
+  voidedPredictions: number;
+}
+
+/**
+ * Catch-up sweeper: finds every (match, innings, over) with unscored predictions.
+ * - Completed overs (6 legal balls) or ended innings (10 wickets or later innings exists):
+ *   scores idempotently and broadcasts `over_complete` + `leaderboard`.
+ * - Impossible/ghost predictions (0 deliveries stored AND either over > oversPerInnings
+ *   OR a later innings has already started): deletes (voids) them safely.
+ *
+ * Never throws — errors are logged cleanly so the server keeps running.
+ */
+export async function sweepUnscoredPredictions(
+  pool: DbPool,
+  oversPerInnings: number,
+  broadcast?: (matchId: string, payload: Record<string, unknown>) => void
+): Promise<SweepResult> {
+  const result: SweepResult = {
+    scoredOvers: 0,
+    scoredPredictions: 0,
+    voidedPredictions: 0,
+  };
+
+  try {
+    const { rows: pendingGroups } = await queryWithRetry<{
+      match_id: string;
+      innings: number;
+      over: number;
+      ball_count: string;
+      legal_count: string;
+      innings_wickets: string;
+      max_innings: string | null;
+    }>(
+      pool,
+      `SELECT
+         p.match_id,
+         p.innings,
+         p.over,
+         (SELECT COUNT(*) FROM balls b WHERE b.match_id = p.match_id AND b.innings = p.innings AND b.over = p.over)::text AS ball_count,
+         (SELECT COUNT(*) FROM balls b WHERE b.match_id = p.match_id AND b.innings = p.innings AND b.over = p.over AND b.legal = TRUE)::text AS legal_count,
+         (SELECT COUNT(*) FROM balls b WHERE b.match_id = p.match_id AND b.innings = p.innings AND b.wicket = TRUE)::text AS innings_wickets,
+         (SELECT MAX(b.innings) FROM balls b WHERE b.match_id = p.match_id)::text AS max_innings
+       FROM predictions p
+       WHERE p.scored = FALSE
+       GROUP BY p.match_id, p.innings, p.over
+       ORDER BY p.match_id, p.innings, p.over`
+    );
+
+    const matchesToBroadcastLeaderboard = new Set<string>();
+
+    for (const g of pendingGroups) {
+      const ballCount = Number(g.ball_count);
+      const legalCount = Number(g.legal_count);
+      const inningsWickets = Number(g.innings_wickets);
+      const maxInnings = g.max_innings !== null ? Number(g.max_innings) : 0;
+      const inningsPassed = maxInnings > g.innings;
+
+      // Ghost prediction for an over that never existed and never will
+      if (ballCount === 0 && (g.over > oversPerInnings || inningsPassed)) {
+        const delRes = await pool.query(
+          `DELETE FROM predictions
+           WHERE match_id = $1 AND innings = $2 AND over = $3 AND scored = FALSE`,
+          [g.match_id, g.innings, g.over]
+        );
+        const voided = delRes.rowCount ?? 0;
+        result.voidedPredictions += voided;
+        if (voided > 0) {
+          logger.info(
+            { matchId: g.match_id, innings: g.innings, over: g.over, voided },
+            'Sweeper voided ghost predictions for non-existent over'
+          );
+        }
+        continue;
+      }
+
+      // Score completed over (6 legal balls) or ended innings partial over
+      const shouldScore =
+        ballCount > 0 && (legalCount >= 6 || inningsWickets >= 10 || inningsPassed);
+      if (shouldScore) {
+        const scored = await scoreOverPredictions(pool, g.match_id, g.innings, g.over);
+        if (scored && scored.scoredCount > 0) {
+          result.scoredOvers += 1;
+          result.scoredPredictions += scored.scoredCount;
+          matchesToBroadcastLeaderboard.add(g.match_id);
+          broadcast?.(g.match_id, {
+            type: 'over_complete',
+            innings: scored.innings,
+            over: scored.over,
+            runs: scored.runs,
+            bucket: scored.bucket,
+          });
+          logger.info(
+            {
+              matchId: g.match_id,
+              innings: scored.innings,
+              over: scored.over,
+              runs: scored.runs,
+              scoredCount: scored.scoredCount,
+            },
+            'Sweeper caught up unscored completed over'
+          );
+        }
+      }
+    }
+
+    if (broadcast) {
+      for (const matchId of matchesToBroadcastLeaderboard) {
+        const top20 = await getLeaderboard(pool, matchId, 20);
+        broadcast(matchId, { type: 'leaderboard', leaderboard: top20 });
+      }
+    }
+  } catch (err) {
+    logger.warn(
+      { err: err instanceof Error ? err.message : String(err) },
+      'Prediction catch-up sweeper failed (will retry next interval)'
+    );
+  }
+
+  return result;
 }
 
 /**

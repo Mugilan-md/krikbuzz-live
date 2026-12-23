@@ -61,8 +61,11 @@ export function computeNextTarget(
   const completedOversInInnings = Math.floor(state.legalBalls / 6);
   const inningsEndedByOvers =
     completedOversInInnings >= oversPerInnings && state.legalBalls % 6 === 0;
+  // Once the final over of the innings has started (or finished), there is no
+  // over (oversPerInnings + 1) — the next predictable over is (innings + 1, 1).
+  const inOrPastLastOver = state.nextOver > oversPerInnings || state.currentOver >= oversPerInnings;
 
-  if (inningsEndedByWickets || inningsEndedByOvers) {
+  if (inningsEndedByWickets || inningsEndedByOvers || inOrPastLastOver) {
     return { nextInnings: state.innings + 1, nextOver: 1 };
   }
 

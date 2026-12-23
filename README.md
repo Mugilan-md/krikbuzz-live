@@ -57,6 +57,24 @@ flowchart LR
 - `delivery_in_over` counts every delivery bowled in the over (including extras).
 - `nextOver` (returned by `GET /api/matches/:id/state`) is the next over eligible for predictions (`1` before any ball, otherwise `currentHighestOver + 1`).
 
+## Predictions Rules
+
+- **Target:** fans can only predict the **next** over (`nextInnings`, `nextOver` in `GET /api/matches/:id/state`).
+  - Before any ball in the innings: `(innings, 1)`.
+  - While over `k < SIM_OVERS_PER_INNINGS` is in progress: `(innings, k + 1)`.
+  - While the **last over** (`over == SIM_OVERS_PER_INNINGS`) is in progress, or after **10 wickets** end the innings early: `(innings + 1, 1)`.
+- **Validation & locking:**
+  - `over > SIM_OVERS_PER_INNINGS` or further in the future than `(nextInnings, nextOver)` → `400 invalid_over`.
+  - Any over with ≥ 1 delivery stored (or in the past) → `409 over_locked`.
+  - Lock check and insert run in a single transaction holding `SELECT ... FROM matches ... FOR SHARE` (serialized against ball insertion).
+  - One prediction per user per over (`UNIQUE(user_id, match_id, innings, over)`) → `409 already_predicted` on duplicate or parallel race.
+- **Scoring:**
+  - Runs in an over = `SUM(runs_bat + extras)` (including wides & no-balls).
+  - Buckets: `0-5`, `6-10`, `11+`.
+  - Points: **10** exact match, **3** neighbouring bucket (`0-5 ↔ 6-10`, `6-10 ↔ 11+`), **0** otherwise.
+  - Idempotent: only rows with `scored = FALSE` are updated in one transaction.
+- **Catch-up sweeper:** runs on boot and every 30 s to score any completed over (or ended-innings partial over) whose predictions are still unscored, and voids impossible ghost predictions (0 balls with `over > SIM_OVERS_PER_INNINGS` or from a finished innings).
+
 ## Phase 1 API Endpoints
 
 - `GET /api/health` → `{ "status": "ok" }`

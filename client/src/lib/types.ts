@@ -38,6 +38,7 @@ export interface MatchStateResponse {
   currentOver: number;
   nextInnings?: number;
   nextOver: number;
+  oversPerInnings?: number;
   currentOverDeliveries: number;
   currentOverLegalBalls: number;
   striker: string | null;

@@ -112,15 +112,14 @@ export function MatchCentreView({
 
     setMatchState((prev) => {
       if (!prev) return prev;
-      // Keep nextInnings/nextOver in sync as balls arrive
-      const nextInnings =
-        ball.wicket && ball.score.wickets >= 10
-          ? ball.innings + 1
-          : prev.nextInnings ?? ball.innings;
-      const nextOver =
-        ball.wicket && ball.score.wickets >= 10
-          ? 1
-          : Math.max(prev.nextOver, ball.over + 1);
+      const limit = prev.oversPerInnings ?? 5;
+      // Keep nextInnings/nextOver in sync with server rollover rule as balls arrive
+      const rollToNextInnings =
+        (ball.wicket && ball.score.wickets >= 10) || ball.over >= limit;
+      const nextInnings = rollToNextInnings
+        ? ball.innings + 1
+        : prev.nextInnings ?? ball.innings;
+      const nextOver = rollToNextInnings ? 1 : Math.max(prev.nextOver, ball.over + 1);
       return {
         ...prev,
         score: ball.score,

@@ -96,6 +96,21 @@ describe('computeNextTarget', () => {
     expect(
       computeNextTarget(
         {
+          innings: 1,
+          wickets: 2,
+          legalBalls: 26, // In the middle of over 5 (the last over)
+          currentOver: 5,
+          nextOver: 6,
+          currentOverDeliveries: 2,
+          currentOverLegalBalls: 2,
+        },
+        5
+      )
+    ).toEqual({ nextInnings: 2, nextOver: 1 });
+
+    expect(
+      computeNextTarget(
+        {
           innings: 2,
           wickets: 10,
           legalBalls: 14,

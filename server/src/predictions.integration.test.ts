@@ -5,7 +5,7 @@ import { createPool, type DbPool } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 import { loadConfig } from './config.js';
 import { insertBallWithSeq } from './services/matches.js';
-import { scoreOverPredictions } from './services/predictions.js';
+import { scoreOverPredictions, sweepUnscoredPredictions } from './services/predictions.js';
 import { createApp } from './app.js';
 
 const testDbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
@@ -131,6 +131,15 @@ describe.skipIf(!canRun)('Phase 4 predictions & leaderboard integration tests (i
     expect(farFuture.body.error).toBe('invalid_over');
     expect(farFuture.body.message).toContain('innings 1');
     expect(farFuture.body.message).toContain('over 1');
+
+    // Over N+1 in an N-over innings (over 6 when SIM_OVERS_PER_INNINGS=5) is rejected
+    const overLimit = await request(app)
+      .post(`/api/matches/${testMatchId}/predictions`)
+      .set('Authorization', `Bearer ${fanAToken}`)
+      .send({ innings: 1, over: 6, bucket: '6-10' });
+    expect(overLimit.status).toBe(400);
+    expect(overLimit.body.error).toBe('invalid_over');
+    expect(overLimit.body.message).toContain('5-over limit');
   });
 
   it('allows exactly one prediction under two parallel requests (one 200, one 409)', async () => {
@@ -270,5 +279,50 @@ describe.skipIf(!canRun)('Phase 4 predictions & leaderboard integration tests (i
       points: 3,
       predictions: 1,
     });
+  });
+
+  it('catch-up sweeper scores missed completed over exactly once after crash simulation', async () => {
+    // Predict over 3 while it is still open (0 deliveries)
+    const p = await request(app)
+      .post(`/api/matches/${testMatchId}/predictions`)
+      .set('Authorization', `Bearer ${fanBToken}`)
+      .send({ innings: 1, over: 3, bucket: '11+' });
+    expect(p.status).toBe(200);
+
+    // Simulate delivering all 6 legal balls of over 3 (12 runs -> '11+') WITHOUT inline scoring
+    for (let i = 1; i <= 6; i += 1) {
+      await insertBallWithSeq(pool, testMatchId, {
+        innings: 1,
+        over: 3,
+        ballInOver: i,
+        deliveryInOver: i,
+        legal: true,
+        runsBat: 2,
+        extras: 0,
+        extraType: null,
+        wicket: false,
+        wicketType: null,
+        batter: 'Alpha 1',
+        nonStriker: 'Alpha 2',
+        bowler: 'Beta 3',
+      });
+    }
+
+    // First sweep catches up and scores over 3 (12 runs -> exact 10 pts)
+    const sweep1 = await sweepUnscoredPredictions(pool, 5);
+    expect(sweep1.scoredOvers).toBeGreaterThanOrEqual(1);
+    expect(sweep1.scoredPredictions).toBeGreaterThanOrEqual(1);
+
+    // Second sweep is strictly idempotent (0 newly scored)
+    const sweep2 = await sweepUnscoredPredictions(pool, 5);
+    expect(sweep2.scoredPredictions).toBe(0);
+
+    const mineB = await request(app)
+      .get(`/api/matches/${testMatchId}/predictions/mine`)
+      .set('Authorization', `Bearer ${fanBToken}`);
+    const over3 = mineB.body.predictions.find((row: { over: number }) => row.over === 3);
+    expect(over3.scored).toBe(true);
+    expect(over3.points).toBe(10);
+    expect(over3.actualRuns).toBe(12);
   });
 });

@@ -98,6 +98,7 @@ export function createMatchesRouter(
         currentOver: scoreboard.currentOver,
         nextInnings,
         nextOver,
+        oversPerInnings: config.SIM_OVERS_PER_INNINGS,
         currentOverDeliveries: scoreboard.currentOverDeliveries,
         currentOverLegalBalls: scoreboard.currentOverLegalBalls,
         striker: scoreboard.striker,
