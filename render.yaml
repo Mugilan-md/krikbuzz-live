@@ -12,6 +12,22 @@ services:
         value: "1800"
       - key: SIM_OVERS_PER_INNINGS
         value: "5"
+      - key: MODERATION_PRIMARY_PROVIDER
+        value: "groq"
+      - key: MODERATION_PRIMARY_MODEL
+        value: "qwen/qwen3.8-27b"
+      - key: MODERATION_FALLBACK_PROVIDER
+        value: "gemini"
+      - key: MODERATION_FALLBACK_MODEL
+        value: "gemini-3.1-flash-lite"
+      - key: GEMINI_RPM_LIMIT
+        value: "15"
+      - key: GEMINI_RPD_LIMIT
+        value: "500"
+      - key: GROQ_RPM_LIMIT
+        value: "30"
+      - key: GROQ_RPD_LIMIT
+        value: "100"
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET

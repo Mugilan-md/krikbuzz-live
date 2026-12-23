@@ -146,7 +146,7 @@ describe.skipIf(!canRun)('Phase 5 chat, rate limit & moderation integration test
 
     const wsChatPromise = new Promise<{ type: string; text: string; user: { name: string } }>(
       (resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('WS chat timeout')), 4000);
+        const t = setTimeout(() => reject(new Error('WS chat timeout')), 10_000);
         ws.on('message', (raw) => {
           const msg = JSON.parse(raw.toString()) as {
             type: string;
@@ -160,6 +160,8 @@ describe.skipIf(!canRun)('Phase 5 chat, rate limit & moderation integration test
         });
       }
     );
+    // Avoid unhandledRejection if ok1 takes longer than expected before we await wsChatPromise
+    wsChatPromise.catch(() => {});
 
     // Note: 1 blocked message already counted above -> 4 more clean messages allowed (hits 2..5)
     const ok1 = await request(base)
