@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, apiGetMatches } from '../lib/api';
+import { formatMatchInnings } from '../lib/format';
 import type { MatchSummary } from '../lib/types';
 import { EmptyState, ErrorState, MatchListSkeleton } from '../components/States';
 
@@ -81,7 +82,7 @@ export function MatchListView({ onSelectMatch }: MatchListViewProps) {
                       {match.status === 'live' ? 'Live' : match.status}
                     </span>
                     <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Innings {match.score.innings}
+                      {formatMatchInnings(match.score.innings)}
                     </span>
                   </div>
 

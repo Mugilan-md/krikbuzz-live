@@ -1,4 +1,5 @@
 import type { BallMessage, ConnectionState, ScoreSnapshot } from '../hooks/useMatchSocket';
+import { formatMatchInnings } from '../lib/format';
 import { BallBadge } from './BallBadge';
 import { ConnectionBadge } from './ConnectionBadge';
 
@@ -41,7 +42,7 @@ export function ScoreboardHeader({
 
         <div className="flex shrink-0 items-center gap-2">
           <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-            Inn {score.innings}
+            {formatMatchInnings(score.innings)}
           </span>
           <div className="sm:hidden">
             <ConnectionBadge state={connectionState} />

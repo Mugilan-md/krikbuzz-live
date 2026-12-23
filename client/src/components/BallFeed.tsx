@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { BallMessage } from '../hooks/useMatchSocket';
+import { formatMatchInnings } from '../lib/format';
 import { BallBadge } from './BallBadge';
 import { EmptyState } from './States';
 
@@ -34,27 +35,36 @@ function getBallCardClasses(ball: BallMessage): string {
 }
 
 function describeBall(ball: BallMessage): string {
-  if (ball.wicket) {
-    const how = ball.wicketType ? ` (${ball.wicketType})` : '';
-    return `WICKET${how}! ${ball.bowler} to ${ball.batter}`;
-  }
   if (ball.extraType === 'wide') {
-    return `Wide ball — ${ball.extras} extra. ${ball.bowler} to ${ball.batter}`;
+    if (ball.wicket) {
+      const how = ball.wicketType ? ` (${ball.wicketType})` : '';
+      return `${ball.bowler}, wide, WICKET${how}`;
+    }
+    return `${ball.bowler}, wide`;
   }
   if (ball.extraType === 'no-ball') {
-    const batPart = ball.runs > 0 ? ` + ${ball.runs} off bat` : '';
-    return `No ball — ${ball.extras} extra${batPart}. ${ball.bowler} to ${ball.batter}`;
+    if (ball.wicket) {
+      const how = ball.wicketType ? ` (${ball.wicketType})` : '';
+      return `${ball.bowler}, no ball, WICKET${how}`;
+    }
+    return ball.runs > 0
+      ? `${ball.bowler}, no ball + ${ball.runs} ${ball.runs === 1 ? 'run' : 'runs'}`
+      : `${ball.bowler}, no ball`;
+  }
+  if (ball.wicket) {
+    const how = ball.wicketType ? ` (${ball.wicketType})` : '';
+    return `${ball.bowler} to ${ball.batter}, WICKET${how}`;
   }
   if (ball.extraType === 'bye') {
-    return `${ball.extras} bye${ball.extras === 1 ? '' : 's'}. ${ball.bowler} to ${ball.batter}`;
+    return `${ball.bowler} to ${ball.batter}, ${ball.extras} ${ball.extras === 1 ? 'bye' : 'byes'}`;
   }
   if (ball.extraType === 'leg-bye') {
-    return `${ball.extras} leg-bye${ball.extras === 1 ? '' : 's'}. ${ball.bowler} to ${ball.batter}`;
+    return `${ball.bowler} to ${ball.batter}, ${ball.extras} ${ball.extras === 1 ? 'leg bye' : 'leg byes'}`;
   }
-  if (ball.runs === 6) return `SIX! ${ball.batter} smashes ${ball.bowler}`;
-  if (ball.runs === 4) return `FOUR! ${ball.batter} hits ${ball.bowler}`;
-  if (ball.runs === 0) return `Dot ball. ${ball.bowler} to ${ball.batter}`;
-  return `${ball.runs} run${ball.runs === 1 ? '' : 's'}. ${ball.bowler} to ${ball.batter}`;
+  if (ball.runs === 6) return `${ball.bowler} to ${ball.batter}, SIX`;
+  if (ball.runs === 4) return `${ball.bowler} to ${ball.batter}, FOUR`;
+  if (ball.runs === 0) return `${ball.bowler} to ${ball.batter}, no run`;
+  return `${ball.bowler} to ${ball.batter}, ${ball.runs} ${ball.runs === 1 ? 'run' : 'runs'}`;
 }
 
 export function BallFeed({ balls, liveAnnouncement }: BallFeedProps) {
@@ -110,8 +120,8 @@ export function BallFeed({ balls, liveAnnouncement }: BallFeedProps) {
           <div className="flex items-center justify-between border-b border-slate-200 pb-1.5 dark:border-slate-800">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
               Over {group.over}
-              <span className="ml-2 font-medium normal-case text-slate-400 dark:text-slate-500">
-                Inn {group.innings}
+              <span className="ml-2 font-medium normal-case text-slate-500 dark:text-slate-400">
+                {formatMatchInnings(group.innings)}
               </span>
             </h3>
             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-800 tabular-nums dark:bg-slate-800 dark:text-slate-200">
@@ -144,8 +154,11 @@ export function BallFeed({ balls, liveAnnouncement }: BallFeedProps) {
                   </div>
 
                   {ball.commentary && (
-                    <p className="mt-1 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-                      {ball.commentary}
+                    <p className="mt-1 flex items-start gap-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                      <span className="mt-0.5 inline-flex shrink-0 items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                        AI
+                      </span>
+                      <span>{ball.commentary}</span>
                     </p>
                   )}
                 </div>
