@@ -8,10 +8,11 @@ import {
   type ScoreSnapshot,
 } from '../hooks/useMatchSocket';
 import { ApiError, apiGetMatchBalls, apiGetMatchState } from '../lib/api';
-import type { LeaderboardEntry, MatchStateResponse, MatchTab, PublicUser } from '../lib/types';
+import type { ChatMessage, LeaderboardEntry, MatchStateResponse, MatchTab, PublicUser } from '../lib/types';
 import { BallFeed } from '../components/BallFeed';
 import { MatchTabBar } from '../components/BottomNav';
 import { CaughtUpToast } from '../components/CaughtUpToast';
+import { ChatTab } from '../components/ChatTab';
 import { ComingSoonTab } from '../components/ComingSoonTab';
 import { LeaderboardTab } from '../components/LeaderboardTab';
 import { PredictTab } from '../components/PredictTab';
@@ -49,7 +50,10 @@ export function MatchCentreView({
   const [nonStriker, setNonStriker] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [liveLeaderboard, setLiveLeaderboard] = useState<LeaderboardEntry[] | null>(null);
+  const [liveChatMessages, setLiveChatMessages] = useState<ChatMessage[]>([]);
   const [predictRefreshSignal, setPredictRefreshSignal] = useState(0);
+  const [chatReconnectSignal, setChatReconnectSignal] = useState(0);
+  const prevConnRef = useRef<ConnectionState | null>(null);
 
   const lastAnnouncedAtRef = useRef<number>(0);
 
@@ -167,6 +171,27 @@ export function MatchCentreView({
 
       if (msg.type === 'leaderboard' && Array.isArray(msg.leaderboard)) {
         setLiveLeaderboard(msg.leaderboard as LeaderboardEntry[]);
+        return;
+      }
+
+      if (msg.type === 'chat' && typeof msg.id === 'string' && typeof msg.text === 'string') {
+        const userObj = msg.user as { id?: string; name?: string } | undefined;
+        setLiveChatMessages((prev) => {
+          if (prev.some((m) => m.id === msg.id)) return prev;
+          const next: ChatMessage[] = [
+            ...prev,
+            {
+              id: msg.id as string,
+              user: {
+                id: String(userObj?.id ?? ''),
+                name: String(userObj?.name ?? 'Fan'),
+              },
+              text: msg.text as string,
+              ts: typeof msg.ts === 'string' ? msg.ts : new Date().toISOString(),
+            },
+          ];
+          return next.length > 100 ? next.slice(next.length - 100) : next;
+        });
       }
     },
     [matchId]
@@ -183,6 +208,15 @@ export function MatchCentreView({
 
   useEffect(() => {
     onConnectionStateChange(connectionState);
+    if (
+      prevConnRef.current &&
+      prevConnRef.current !== 'live' &&
+      connectionState === 'live'
+    ) {
+      // Refetch latest 50 chat messages on WS reconnect (deduped by id)
+      setChatReconnectSignal((n) => n + 1);
+    }
+    prevConnRef.current = connectionState;
   }, [connectionState, onConnectionStateChange]);
 
   const score: ScoreSnapshot = useMemo(() => {
@@ -290,9 +324,12 @@ export function MatchCentreView({
         )}
 
         {activeTab === 'chat' && (
-          <ComingSoonTab
-            title="Fan Chat"
-            description="Real-time match chat with rate limiting and two-layer AI moderation."
+          <ChatTab
+            matchId={matchId}
+            user={user}
+            liveMessages={liveChatMessages}
+            reconnectSignal={chatReconnectSignal}
+            onGoAuth={onGoAuth}
           />
         )}
 

@@ -75,6 +75,16 @@ flowchart LR
   - Idempotent: only rows with `scored = FALSE` are updated in one transaction.
 - **Catch-up sweeper:** runs on boot and every 30 s to score any completed over (or ended-innings partial over) whose predictions are still unscored, and voids impossible ghost predictions (0 balls with `over > SIM_OVERS_PER_INNINGS` or from a finished innings).
 
+## Chat and Moderation
+
+- **API order (`POST /api/matches/:id/chat`):** `auth (401)` → `validate & sanitize (1–280 chars, 400)` → `sliding-window rate limit (5 / 10 s / user, 429 + Retry-After)` → `two-layer moderation (422 message_blocked)` → `store in chat_messages` → `broadcast over WS`. Blocked messages count toward the rate limit and are never stored or broadcast.
+- **Layer 1 (local rules, zero network):** normalizes text (lowercase, accents, leetspeak, spaced & repeated letters), checks English/Hindi/Tamil profanity & slurs (native scripts + transliterated), second-person insults, threats, doxxing (phone/email), and spam links. Cricket banter (`"what a rubbish shot"`, `"pathetic bowling"`) passes.
+- **Layer 2 (LLM classifier):** strict JSON (`{"abusive":boolean,"category":string,"reason":string}`), `temperature: 0`, `2 s` timeout, quoted untrusted user input, prompt-injection instruction, per-minute/per-day budget guard, and normalised-text cache. On timeout, `429`, invalid JSON, or exhausted budget, falls back gracefully to local rules only.
+- **Benchmark-selected models (`scripts/bench-moderation.ts`, 10 abusive + 10 benign):**
+  - **Primary:** Groq `qwen/qwen3.8-27b` (`p50: 225 ms`, `p95: 461 ms`, `10/10` valid JSON & accuracy on non-429 calls).
+  - **Fallback:** Gemini `gemini-3.1-flash-lite` (`p50: 1026 ms`, `p95: 3860 ms`, `16/16` valid JSON & accuracy on non-429 calls).
+  - `gemini-3.5-flash-lite` hit `HTTP 429` quota on all 20 benchmark calls; all Groq models hit free-tier RPM/TPM burst limits after ~10 calls. Budget guards + caching prevent unnecessary calls.
+
 ## Phase 1 API Endpoints
 
 - `GET /api/health` → `{ "status": "ok" }`

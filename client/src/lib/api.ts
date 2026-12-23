@@ -2,6 +2,7 @@ import { getStoredToken } from './auth';
 import type {
   AuthResponse,
   BallsResponse,
+  ChatMessage,
   LeaderboardEntry,
   MatchStateResponse,
   MatchSummary,
@@ -14,12 +15,14 @@ import type {
 export class ApiError extends Error {
   public readonly status: number;
   public readonly code: string;
+  public readonly retryAfterSeconds?: number;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAfterSeconds?: number) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -59,11 +62,19 @@ async function apiFetch<T>(
   }
 
   if (!res.ok) {
-    const errObj = json as { error?: string; message?: string } | null;
+    const errObj = json as { error?: string; message?: string; retryAfterSeconds?: number } | null;
+    const retryHeader = res.headers.get('Retry-After');
+    const retrySec =
+      typeof errObj?.retryAfterSeconds === 'number'
+        ? errObj.retryAfterSeconds
+        : retryHeader && Number.isFinite(Number(retryHeader))
+          ? Number(retryHeader)
+          : undefined;
     throw new ApiError(
       res.status,
       errObj?.error ?? 'request_failed',
-      errObj?.message ?? `Request failed (${res.status})`
+      errObj?.message ?? `Request failed (${res.status})`,
+      retrySec
     );
   }
 
@@ -147,5 +158,26 @@ export function apiGetLeaderboard(
 ): Promise<{ leaderboard: LeaderboardEntry[] }> {
   return apiFetch<{ leaderboard: LeaderboardEntry[] }>(
     `/api/matches/${encodeURIComponent(matchId)}/leaderboard`
+  );
+}
+
+export function apiGetChatMessages(
+  matchId: string
+): Promise<{ messages: ChatMessage[] }> {
+  return apiFetch<{ messages: ChatMessage[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/chat`
+  );
+}
+
+export function apiPostChatMessage(
+  matchId: string,
+  text: string
+): Promise<{ message: ChatMessage }> {
+  return apiFetch<{ message: ChatMessage }>(
+    `/api/matches/${encodeURIComponent(matchId)}/chat`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }
   );
 }

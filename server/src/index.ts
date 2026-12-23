@@ -62,27 +62,25 @@ async function main(): Promise<void> {
   await demoSimulator.initFromDb();
 
   const simulators = new Map<string, MatchSimulator>([[DEMO_MATCH.id, demoSimulator]]);
-  const app = createApp({ pool, config, simulators });
+  // Late-bound broadcast wrapper so chat routes share the WsHub attached right after createApp
+  let wsHub: WsHub | null = null;
+  const broadcastEvent = (matchId: string, payload: Record<string, unknown>) => {
+    wsHub?.broadcastEvent(matchId, payload);
+  };
+  const app = createApp({ pool, config, simulators, broadcastEvent });
   const server = http.createServer(app);
-  const wsHub = new WsHub(server, pool);
+  wsHub = new WsHub(server, pool);
 
   // Hot path: broadcast immediately after DB commit, zero DB/LLM calls.
   // Over scoring runs asynchronously strictly AFTER the ball is broadcast.
   demoSimulator.onBall((event) => {
-    wsHub.broadcastBall(event.matchId, event);
-    void handleBallForOverScoring(
-      pool,
-      (matchId, payload) => wsHub.broadcastEvent(matchId, payload),
-      event
-    );
+    wsHub?.broadcastBall(event.matchId, event);
+    void handleBallForOverScoring(pool, broadcastEvent, event);
   });
 
   demoSimulator.start();
 
   // Catch-up prediction sweeper: run once on boot and every 30s (non-overlapping)
-  const broadcastEvent = (matchId: string, payload: Record<string, unknown>) => {
-    wsHub.broadcastEvent(matchId, payload);
-  };
   let sweepInFlight = false;
   const runSweep = () => {
     if (sweepInFlight) return;

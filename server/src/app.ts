@@ -13,6 +13,10 @@ import { logger } from './logger.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createMatchesRouter } from './routes/matches.js';
 import { createPredictionsRouter } from './routes/predictions.js';
+import { createChatRouter } from './routes/chat.js';
+import { createModerationServiceFromConfig } from './services/chat.js';
+import type { ModerationService } from './moderation/llm.js';
+import type { RateLimiterStore } from './services/rateLimitStore.js';
 import type { MatchSimulator } from './services/simulator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -23,10 +27,21 @@ export interface AppDependencies {
   config: AppConfig;
   simulators: Map<string, MatchSimulator>;
   clientDistPath?: string;
+  moderation?: ModerationService;
+  chatRateLimiter?: RateLimiterStore;
+  broadcastEvent?: (matchId: string, payload: Record<string, unknown>) => void;
 }
 
 export function createApp(deps: AppDependencies): Express {
-  const { pool, config, simulators, clientDistPath = defaultClientDist } = deps;
+  const {
+    pool,
+    config,
+    simulators,
+    clientDistPath = defaultClientDist,
+    moderation = createModerationServiceFromConfig(config),
+    chatRateLimiter,
+    broadcastEvent,
+  } = deps;
   const app = express();
 
   app.set('trust proxy', 1);
@@ -58,6 +73,14 @@ export function createApp(deps: AppDependencies): Express {
   app.use('/api', createAuthRouter(pool, config));
   app.use('/api', createMatchesRouter(pool, config, simulators));
   app.use('/api', createPredictionsRouter(pool, config));
+  app.use(
+    '/api',
+    createChatRouter(pool, config, {
+      moderation,
+      rateLimiter: chatRateLimiter,
+      broadcastChat: broadcastEvent,
+    })
+  );
 
   // Unknown API routes return structured JSON 404
   app.use('/api', (_req: Request, _res: Response, next: NextFunction) => {

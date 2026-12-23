@@ -20,6 +20,14 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().optional().default(''),
   GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
   GROQ_API_KEY: z.string().optional().default(''),
+  MODERATION_PRIMARY_PROVIDER: z.enum(['groq', 'gemini']).default('groq'),
+  MODERATION_PRIMARY_MODEL: z.string().default('qwen/qwen3.8-27b'),
+  MODERATION_FALLBACK_PROVIDER: z.enum(['groq', 'gemini']).default('gemini'),
+  MODERATION_FALLBACK_MODEL: z.string().default('gemini-3.1-flash-lite'),
+  GEMINI_RPM_LIMIT: z.coerce.number().int().positive().default(15),
+  GEMINI_RPD_LIMIT: z.coerce.number().int().positive().default(500),
+  GROQ_RPM_LIMIT: z.coerce.number().int().positive().default(30),
+  GROQ_RPD_LIMIT: z.coerce.number().int().positive().default(100),
   ADMIN_EMAIL: z.string().optional().default(''),
   ADMIN_PASSWORD: z.string().optional().default(''),
   SIM_INTERVAL_MS: z.coerce.number().int().min(100).max(3000).default(1800),
@@ -37,6 +45,14 @@ export interface AppConfig {
   GEMINI_API_KEY: string;
   GEMINI_MODEL: string;
   GROQ_API_KEY: string;
+  MODERATION_PRIMARY_PROVIDER: 'groq' | 'gemini';
+  MODERATION_PRIMARY_MODEL: string;
+  MODERATION_FALLBACK_PROVIDER: 'groq' | 'gemini';
+  MODERATION_FALLBACK_MODEL: string;
+  GEMINI_RPM_LIMIT: number;
+  GEMINI_RPD_LIMIT: number;
+  GROQ_RPM_LIMIT: number;
+  GROQ_RPD_LIMIT: number;
   ADMIN_EMAIL: string;
   ADMIN_PASSWORD: string;
   SIM_INTERVAL_MS: number;

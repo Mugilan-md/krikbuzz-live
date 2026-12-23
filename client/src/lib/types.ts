@@ -83,3 +83,13 @@ export interface LeaderboardEntry {
   points: number;
   predictions: number;
 }
+
+export interface ChatMessage {
+  id: string;
+  user: {
+    id: string;
+    name: string;
+  };
+  text: string;
+  ts: string;
+}
