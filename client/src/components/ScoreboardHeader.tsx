@@ -28,11 +28,11 @@ const DOT_LABEL: Record<ConnectionState, string> = {
 };
 
 /**
- * Zero-jank collapsible scoreboard:
- * The full scoreboard ALWAYS remains in normal document flow so scrolling never
- * changes page height or triggers sticky-header layout-shift "shivering".
- * A lightweight GPU-composited `position: fixed` compact bar smoothly fades/slides
- * into view once the full scoreboard scrolls beneath the 56px top app header.
+ * Zero-jank scoreboard:
+ * - Full scoreboard stays permanently in normal document flow (never changes height).
+ * - Compact 1-line bar is a solid opaque `position: fixed` overlay controlled with
+ *   wide scroll hysteresis via `requestAnimationFrame`, avoiding IntersectionObserver
+ *   oscillation and compositor blur artifacts on mobile Chrome / Incognito.
  */
 export function ScoreboardHeader({
   teamA,
@@ -48,25 +48,35 @@ export function ScoreboardHeader({
   const [showCompact, setShowCompact] = useState(false);
 
   useEffect(() => {
-    const el = fullCardRef.current;
-    if (!el) return;
+    let rafId: number | null = null;
 
-    // Trigger when the bottom edge of the full scoreboard scrolls above the 56px sticky AppHeader
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        setShowCompact(!entry.isIntersecting && entry.boundingClientRect.top < 56);
-      },
-      {
-        root: null,
-        rootMargin: '-56px 0px 0px 0px',
-        threshold: 0,
-      }
-    );
+    const update = () => {
+      rafId = null;
+      const el = fullCardRef.current;
+      if (!el) return;
+      const bottom = el.getBoundingClientRect().bottom;
+      setShowCompact((prev) => {
+        // Wide deadzone (40px vs 96px) guarantees zero oscillation near the threshold
+        if (!prev && bottom <= 40) return true;
+        if (prev && bottom >= 96) return false;
+        return prev;
+      });
+    };
 
-    observer.observe(el);
-    return () => observer.disconnect();
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(update);
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    update();
+
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const battingTeam = score.innings % 2 === 1 ? teamA : teamB;
@@ -74,7 +84,7 @@ export function ScoreboardHeader({
 
   return (
     <>
-      {/* Full scoreboard in normal document flow — never shrinks, zero scroll feedback loop */}
+      {/* Full scoreboard in normal document flow — never shrinks, zero layout shift */}
       <section
         ref={fullCardRef}
         aria-label="Live scoreboard"
@@ -159,46 +169,41 @@ export function ScoreboardHeader({
         </div>
       </section>
 
-      {/* GPU-composited compact overlay bar — never affects document layout/scroll height */}
-      <div
-        aria-hidden={!showCompact}
-        className={`fixed inset-x-0 top-14 z-30 border-b border-slate-200/90 bg-white/95 shadow-sm backdrop-blur transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none dark:border-slate-800/90 dark:bg-slate-950/95 ${
-          showCompact
-            ? 'pointer-events-auto translate-y-0 opacity-100'
-            : 'pointer-events-none -translate-y-2 opacity-0'
-        }`}
-      >
-        <div className="mx-auto flex h-11 max-w-5xl items-center justify-between gap-3 px-3 sm:px-5">
-          <div className="flex min-w-0 items-baseline gap-2">
-            <span className="text-lg font-extrabold tracking-tight text-slate-900 tabular-nums dark:text-white">
-              {score.runs}/{score.wickets}
-            </span>
-            <span className="text-xs font-semibold text-slate-600 tabular-nums dark:text-slate-300 sm:text-sm">
-              ({score.overs} ov)
-            </span>
-            <span className="hidden truncate text-xs font-medium text-slate-500 dark:text-slate-400 sm:inline">
-              · {battingTeam}
-            </span>
-          </div>
+      {/* Solid opaque fixed compact bar — zero bleed-through, zero layout reflow, GPU-only */}
+      {showCompact && (
+        <div
+          aria-label="Compact live scoreboard"
+          className="fixed inset-x-0 top-14 z-30 border-b border-slate-200 bg-white shadow-md dark:border-slate-800 dark:bg-slate-950"
+        >
+          <div className="mx-auto flex h-11 max-w-5xl items-center justify-between gap-3 px-3 sm:px-5">
+            <div className="flex min-w-0 items-baseline gap-2">
+              <span className="text-lg font-extrabold tracking-tight text-slate-900 tabular-nums dark:text-white">
+                {score.runs}/{score.wickets}
+              </span>
+              <span className="text-xs font-semibold text-slate-600 tabular-nums dark:text-slate-300 sm:text-sm">
+                ({score.overs} ov)
+              </span>
+              <span className="hidden truncate text-xs font-medium text-slate-500 dark:text-slate-400 sm:inline">
+                · {battingTeam}
+              </span>
+            </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
-            <span className="text-xs font-semibold text-slate-600 tabular-nums dark:text-slate-300 sm:text-sm">
-              RR <span className="text-emerald-700 dark:text-emerald-400">{score.runRate}</span>
-            </span>
-            <span
-              className="relative flex h-2.5 w-2.5"
-              role="status"
-              aria-label={DOT_LABEL[connectionState]}
-              title={DOT_LABEL[connectionState]}
-            >
-              {connectionState === 'live' && showCompact && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75 motion-reduce:hidden" />
-              )}
-              <span className={`relative inline-flex h-2.5 w-2.5 rounded-full ${DOT_CLASS[connectionState]}`} />
-            </span>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <span className="text-xs font-semibold text-slate-600 tabular-nums dark:text-slate-300 sm:text-sm">
+                RR <span className="text-emerald-700 dark:text-emerald-400">{score.runRate}</span>
+              </span>
+              <span
+                className="inline-flex h-2.5 w-2.5 rounded-full"
+                role="status"
+                aria-label={DOT_LABEL[connectionState]}
+                title={DOT_LABEL[connectionState]}
+              >
+                <span className={`inline-flex h-2.5 w-2.5 rounded-full ${DOT_CLASS[connectionState]}`} />
+              </span>
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </>
   );
 }
