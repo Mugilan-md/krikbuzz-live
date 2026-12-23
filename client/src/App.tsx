@@ -93,6 +93,7 @@ export function App() {
             user={user}
             onConnectionStateChange={setConnectionState}
             onBack={handleGoHome}
+            onGoAuth={() => setRoute({ view: 'auth' })}
           />
         )}
       </main>

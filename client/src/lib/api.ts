@@ -2,8 +2,11 @@ import { getStoredToken } from './auth';
 import type {
   AuthResponse,
   BallsResponse,
+  LeaderboardEntry,
   MatchStateResponse,
   MatchSummary,
+  MyPrediction,
+  PredictionBucket,
   PublicUser,
   SimulateResponse,
 } from './types';
@@ -116,4 +119,33 @@ export function apiSimulate(
     method: 'POST',
     body: JSON.stringify({ action }),
   });
+}
+
+export function apiPlacePrediction(
+  matchId: string,
+  payload: { innings: number; over: number; bucket: PredictionBucket }
+): Promise<{ ok: boolean; prediction: MyPrediction }> {
+  return apiFetch<{ ok: boolean; prediction: MyPrediction }>(
+    `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function apiGetMyPredictions(
+  matchId: string
+): Promise<{ predictions: MyPrediction[] }> {
+  return apiFetch<{ predictions: MyPrediction[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/predictions/mine`
+  );
+}
+
+export function apiGetLeaderboard(
+  matchId: string
+): Promise<{ leaderboard: LeaderboardEntry[] }> {
+  return apiFetch<{ leaderboard: LeaderboardEntry[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/leaderboard`
+  );
 }

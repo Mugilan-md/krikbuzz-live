@@ -10,6 +10,7 @@ import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
+import { handleBallForOverScoring } from './services/predictions.js';
 import { WsHub } from './ws/hub.js';
 import { createApp } from './app.js';
 import { logger } from './logger.js';
@@ -62,9 +63,15 @@ async function main(): Promise<void> {
   const server = http.createServer(app);
   const wsHub = new WsHub(server, pool);
 
-  // Hot path: broadcast immediately after DB commit, zero DB/LLM calls
+  // Hot path: broadcast immediately after DB commit, zero DB/LLM calls.
+  // Over scoring runs asynchronously strictly AFTER the ball is broadcast.
   demoSimulator.onBall((event) => {
     wsHub.broadcastBall(event.matchId, event);
+    void handleBallForOverScoring(
+      pool,
+      (matchId, payload) => wsHub.broadcastEvent(matchId, payload),
+      event
+    );
   });
 
   demoSimulator.start();

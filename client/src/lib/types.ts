@@ -36,6 +36,7 @@ export interface MatchStateResponse {
   score: ScoreSnapshot;
   currentInnings: number;
   currentOver: number;
+  nextInnings?: number;
   nextOver: number;
   currentOverDeliveries: number;
   currentOverLegalBalls: number;
@@ -58,3 +59,26 @@ export interface SimulateResponse {
 }
 
 export type MatchTab = 'live' | 'predict' | 'board' | 'chat' | 'ask';
+
+export type PredictionBucket = '0-5' | '6-10' | '11+';
+
+export interface MyPrediction {
+  id: string;
+  userId: string;
+  matchId: string;
+  innings: number;
+  over: number;
+  bucket: PredictionBucket;
+  points: number | null;
+  scored: boolean;
+  actualRuns: number | null;
+  createdAt: string;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  name: string;
+  points: number;
+  predictions: number;
+}

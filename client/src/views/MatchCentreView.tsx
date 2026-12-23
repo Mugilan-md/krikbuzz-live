@@ -4,14 +4,17 @@ import {
   type BallMessage,
   type CommentaryMessage,
   type ConnectionState,
+  type GenericWsMessage,
   type ScoreSnapshot,
 } from '../hooks/useMatchSocket';
 import { ApiError, apiGetMatchBalls, apiGetMatchState } from '../lib/api';
-import type { MatchStateResponse, MatchTab, PublicUser } from '../lib/types';
+import type { LeaderboardEntry, MatchStateResponse, MatchTab, PublicUser } from '../lib/types';
 import { BallFeed } from '../components/BallFeed';
 import { MatchTabBar } from '../components/BottomNav';
 import { CaughtUpToast } from '../components/CaughtUpToast';
 import { ComingSoonTab } from '../components/ComingSoonTab';
+import { LeaderboardTab } from '../components/LeaderboardTab';
+import { PredictTab } from '../components/PredictTab';
 import { ScoreboardHeader } from '../components/ScoreboardHeader';
 import { SimulatorPanel } from '../components/SimulatorPanel';
 import { ErrorState, FeedSkeleton, ScoreboardSkeleton } from '../components/States';
@@ -21,6 +24,7 @@ interface MatchCentreViewProps {
   user: PublicUser | null;
   onConnectionStateChange: (state: ConnectionState) => void;
   onBack: () => void;
+  onGoAuth: () => void;
 }
 
 const ANNOUNCE_THROTTLE_MS = 3500;
@@ -32,6 +36,7 @@ export function MatchCentreView({
   user,
   onConnectionStateChange,
   onBack,
+  onGoAuth,
 }: MatchCentreViewProps) {
   const [matchState, setMatchState] = useState<MatchStateResponse | null>(null);
   const [balls, setBalls] = useState<BallMessage[]>([]);
@@ -43,6 +48,8 @@ export function MatchCentreView({
   const [activeTab, setActiveTab] = useState<MatchTab>('live');
   const [nonStriker, setNonStriker] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [liveLeaderboard, setLiveLeaderboard] = useState<LeaderboardEntry[] | null>(null);
+  const [predictRefreshSignal, setPredictRefreshSignal] = useState(0);
 
   const lastAnnouncedAtRef = useRef<number>(0);
 
@@ -105,11 +112,22 @@ export function MatchCentreView({
 
     setMatchState((prev) => {
       if (!prev) return prev;
+      // Keep nextInnings/nextOver in sync as balls arrive
+      const nextInnings =
+        ball.wicket && ball.score.wickets >= 10
+          ? ball.innings + 1
+          : prev.nextInnings ?? ball.innings;
+      const nextOver =
+        ball.wicket && ball.score.wickets >= 10
+          ? 1
+          : Math.max(prev.nextOver, ball.over + 1);
       return {
         ...prev,
         score: ball.score,
         currentInnings: ball.innings,
         currentOver: ball.over,
+        nextInnings,
+        nextOver,
         striker: ball.batter,
         bowler: ball.bowler,
         lastSeq: Math.max(prev.lastSeq, ball.seq),
@@ -133,12 +151,35 @@ export function MatchCentreView({
     );
   }, []);
 
+  const handleWsMessage = useCallback(
+    (msg: GenericWsMessage) => {
+      if (msg.type === 'over_complete') {
+        const over = typeof msg.over === 'number' ? msg.over : 0;
+        const runs = typeof msg.runs === 'number' ? msg.runs : 0;
+        const bucket = typeof msg.bucket === 'string' ? msg.bucket : '';
+        setLiveAnnouncement(`Over ${over} complete: ${runs} runs (${bucket}).`);
+        setPredictRefreshSignal((n) => n + 1);
+        // Refresh /state so nextInnings/nextOver matches server authoritatively
+        void apiGetMatchState(matchId)
+          .then((s) => setMatchState(s))
+          .catch(() => {});
+        return;
+      }
+
+      if (msg.type === 'leaderboard' && Array.isArray(msg.leaderboard)) {
+        setLiveLeaderboard(msg.leaderboard as LeaderboardEntry[]);
+      }
+    },
+    [matchId]
+  );
+
   const { connectionState, caughtUpCount, clearCaughtUp } = useMatchSocket({
     matchId,
     initialSince: initialLastSeq,
     enabled: readyForSocket,
     onBall: handleBall,
     onCommentary: handleCommentary,
+    onMessage: handleWsMessage,
   });
 
   useEffect(() => {
@@ -230,16 +271,22 @@ export function MatchCentreView({
         )}
 
         {activeTab === 'predict' && (
-          <ComingSoonTab
-            title="Over Predictions"
-            description="Predict the runs bucket (0-5, 6-10, 11+) for the next over and earn points automatically."
+          <PredictTab
+            matchId={matchId}
+            user={user}
+            nextInnings={matchState.nextInnings ?? matchState.currentInnings}
+            nextOver={matchState.nextOver}
+            onGoAuth={onGoAuth}
+            refreshSignal={predictRefreshSignal}
+            onMyPointsChange={(msg) => setLiveAnnouncement(msg)}
           />
         )}
 
         {activeTab === 'board' && (
-          <ComingSoonTab
-            title="Leaderboard"
-            description="Live fan rankings updated every time an over finishes and predictions are scored."
+          <LeaderboardTab
+            matchId={matchId}
+            user={user}
+            liveLeaderboard={liveLeaderboard}
           />
         )}
 

@@ -4,6 +4,7 @@ import type { DbPool } from '../db/pool.js';
 import type { AppConfig } from '../config.js';
 import { AppError } from '../errors.js';
 import { computeScoreboard, toScoreSnapshot } from '../domain/scoreboard.js';
+import { computeNextTarget } from '../domain/predictions.js';
 import {
   getBallsSince,
   getMatchRow,
@@ -77,6 +78,10 @@ export function createMatchesRouter(
       const match = await getMatchRow(pool, matchId);
       const balls = await getBallsSince(pool, matchId, 0);
       const scoreboard = computeScoreboard(balls);
+      const { nextInnings, nextOver } = computeNextTarget(
+        scoreboard,
+        config.SIM_OVERS_PER_INNINGS
+      );
       const sim = simulators.get(matchId);
 
       res.json({
@@ -91,7 +96,8 @@ export function createMatchesRouter(
         score: toScoreSnapshot(scoreboard),
         currentInnings: scoreboard.innings,
         currentOver: scoreboard.currentOver,
-        nextOver: scoreboard.nextOver,
+        nextInnings,
+        nextOver,
         currentOverDeliveries: scoreboard.currentOverDeliveries,
         currentOverLegalBalls: scoreboard.currentOverLegalBalls,
         striker: scoreboard.striker,

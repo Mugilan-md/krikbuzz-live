@@ -12,6 +12,7 @@ import { getErrorCode, isTransientDbError, sanitizeDbErrorMessage } from './db/p
 import { logger } from './logger.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createMatchesRouter } from './routes/matches.js';
+import { createPredictionsRouter } from './routes/predictions.js';
 import type { MatchSimulator } from './services/simulator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -56,6 +57,7 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use('/api', createAuthRouter(pool, config));
   app.use('/api', createMatchesRouter(pool, config, simulators));
+  app.use('/api', createPredictionsRouter(pool, config));
 
   // Unknown API routes return structured JSON 404
   app.use('/api', (_req: Request, _res: Response, next: NextFunction) => {
