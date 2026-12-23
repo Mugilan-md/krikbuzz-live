@@ -8,6 +8,7 @@ import { pinoHttp } from 'pino-http';
 import type { AppConfig } from './config.js';
 import type { DbPool } from './db/pool.js';
 import { AppError } from './errors.js';
+import { getErrorCode, isTransientDbError, sanitizeDbErrorMessage } from './db/pool.js';
 import { logger } from './logger.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createMatchesRouter } from './routes/matches.js';
@@ -92,6 +93,18 @@ export function createApp(deps: AppDependencies): Express {
       (err as { type?: unknown }).type === 'entity.parse.failed'
     ) {
       res.status(400).json({ error: 'invalid_json', message: 'Malformed JSON request body' });
+      return;
+    }
+
+    if (isTransientDbError(err)) {
+      logger.warn(
+        { code: getErrorCode(err), error: sanitizeDbErrorMessage(err) },
+        'Transient DB error on API request; returning 503'
+      );
+      res.status(503).json({
+        error: 'service_unavailable',
+        message: 'Database temporarily unavailable. Please retry in a moment.',
+      });
       return;
     }
 

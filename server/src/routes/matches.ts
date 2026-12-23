@@ -95,6 +95,7 @@ export function createMatchesRouter(
         currentOverDeliveries: scoreboard.currentOverDeliveries,
         currentOverLegalBalls: scoreboard.currentOverLegalBalls,
         striker: scoreboard.striker,
+        nonStriker: scoreboard.nonStriker,
         bowler: scoreboard.bowler,
         lastSeq: match.last_seq,
         simulatorRunning: sim ? sim.isRunning() : false,

@@ -32,6 +32,7 @@ export interface BallRecord {
   wicket: boolean;
   wicketType: WicketType;
   batter: string;
+  nonStriker?: string | null;
   bowler: string;
   commentary: string | null;
   createdAt: string;
@@ -52,6 +53,7 @@ export interface ScoreboardState extends ScoreSnapshot {
   currentOverDeliveries: number;
   currentOverLegalBalls: number;
   striker: string | null;
+  nonStriker: string | null;
   bowler: string | null;
   lastSeq: number;
 }

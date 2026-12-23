@@ -57,6 +57,7 @@ interface BallRow {
   wicket: boolean;
   wicket_type: BallEventPayload['wicketType'];
   batter: string;
+  non_striker: string | null;
   bowler: string;
   commentary: string | null;
   created_at: Date | string;
@@ -115,6 +116,7 @@ export async function streamBallsReplayFromDb(
         currentOverDeliveries: currentOverLegalBalls,
         currentOverLegalBalls,
         striker: null,
+        nonStriker: null,
         bowler: null,
         lastSeq: r.max_seq,
       });
@@ -126,7 +128,7 @@ export async function streamBallsReplayFromDb(
     const { rows } = await pool.query<BallRow>(
       `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
               legal, runs_bat, extras, extra_type, wicket, wicket_type,
-              batter, bowler, commentary, created_at
+              batter, non_striker, bowler, commentary, created_at
        FROM balls
        WHERE match_id = $1 AND seq > $2
        ORDER BY seq ASC
@@ -153,6 +155,7 @@ export async function streamBallsReplayFromDb(
         wicket: row.wicket,
         wicketType: row.wicket_type,
         batter: row.batter,
+        nonStriker: row.non_striker ?? null,
         bowler: row.bowler,
         commentary: row.commentary,
         createdAt:

@@ -165,6 +165,8 @@ describe.skipIf(!canRunDbTests)('Phase 1 API contract tests (isolated Postgres)'
     expect(step1.status).toBe(200);
     expect(step1.body.ok).toBe(true);
     expect(step1.body.ball.seq).toBe(1);
+    expect(step1.body.ball.nonStriker).toBeTruthy();
+    expect(step1.body.ball.batter).not.toBe(step1.body.ball.nonStriker);
 
     const step2 = await request(app)
       .post(`/api/matches/${testMatchId}/simulate`)
@@ -172,11 +174,15 @@ describe.skipIf(!canRunDbTests)('Phase 1 API contract tests (isolated Postgres)'
       .send({});
     expect(step2.status).toBe(200);
     expect(step2.body.ball.seq).toBe(2);
+    expect(step2.body.ball.nonStriker).toBeTruthy();
+    expect(step2.body.ball.batter).not.toBe(step2.body.ball.nonStriker);
 
     const ballsSince1 = await request(app).get(`/api/matches/${testMatchId}/balls?since=1`);
     expect(ballsSince1.status).toBe(200);
     expect(ballsSince1.body.balls).toHaveLength(1);
     expect(ballsSince1.body.balls[0].seq).toBe(2);
+    expect(ballsSince1.body.balls[0].nonStriker).toBeTruthy();
+    expect(ballsSince1.body.balls[0].batter).not.toBe(ballsSince1.body.balls[0].nonStriker);
   });
 
   it('lists the isolated test match and returns its state', async () => {
@@ -188,5 +194,8 @@ describe.skipIf(!canRunDbTests)('Phase 1 API contract tests (isolated Postgres)'
     expect(state.status).toBe(200);
     expect(state.body.lastSeq).toBe(2);
     expect(state.body.nextOver).toBe(2);
+    expect(state.body.striker).toBeTruthy();
+    expect(state.body.nonStriker).toBeTruthy();
+    expect(state.body.striker).not.toBe(state.body.nonStriker);
   });
 });

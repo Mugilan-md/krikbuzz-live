@@ -35,6 +35,7 @@ export function computeScoreboard(
       currentOverDeliveries: 0,
       currentOverLegalBalls: 0,
       striker: null,
+      nonStriker: null,
       bowler: null,
       lastSeq: 0,
     };
@@ -63,6 +64,7 @@ export function computeScoreboard(
       currentOverDeliveries: 0,
       currentOverLegalBalls: 0,
       striker: null,
+      nonStriker: null,
       bowler: null,
       lastSeq,
     };
@@ -110,6 +112,7 @@ export function computeScoreboard(
     currentOverDeliveries,
     currentOverLegalBalls,
     striker: latestBall.batter,
+    nonStriker: latestBall.nonStriker ?? null,
     bowler: latestBall.bowler,
     lastSeq,
   };
@@ -151,6 +154,7 @@ export function applyBallToScoreboard(
       currentOverDeliveries: 1,
       currentOverLegalBalls: legalBalls,
       striker: ball.batter,
+      nonStriker: ball.nonStriker ?? null,
       bowler: ball.bowler,
       lastSeq: ball.seq,
     };
@@ -183,6 +187,7 @@ export function applyBallToScoreboard(
     currentOverDeliveries,
     currentOverLegalBalls,
     striker: ball.batter,
+    nonStriker: ball.nonStriker ?? null,
     bowler: ball.bowler,
     lastSeq: Math.max(prev.lastSeq, ball.seq),
   };

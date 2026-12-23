@@ -42,6 +42,7 @@ interface BallRow {
   wicket: boolean;
   wicket_type: WicketType;
   batter: string;
+  non_striker: string | null;
   bowler: string;
   commentary: string | null;
   created_at: Date | string;
@@ -63,6 +64,7 @@ function mapBallRow(row: BallRow): BallRecord {
     wicket: row.wicket,
     wicketType: row.wicket_type,
     batter: row.batter,
+    nonStriker: row.non_striker ?? null,
     bowler: row.bowler,
     commentary: row.commentary,
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
@@ -147,7 +149,7 @@ export async function getBallsSince(
     pool,
     `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
             legal, runs_bat, extras, extra_type, wicket, wicket_type,
-            batter, bowler, commentary, created_at
+            batter, non_striker, bowler, commentary, created_at
      FROM balls
      WHERE match_id = $1 AND seq > $2
      ORDER BY seq ASC`,
@@ -172,7 +174,7 @@ export async function getLatestInningsBalls(
     pool,
     `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
             legal, runs_bat, extras, extra_type, wicket, wicket_type,
-            batter, bowler, commentary, created_at
+            batter, non_striker, bowler, commentary, created_at
      FROM balls
      WHERE match_id = $1 AND innings = $2
      ORDER BY seq ASC`,
@@ -200,6 +202,7 @@ export function toBallEventPayload(
     wicket: ball.wicket,
     wicketType: ball.wicketType,
     batter: ball.batter,
+    ...(ball.nonStriker ? { nonStriker: ball.nonStriker } : {}),
     bowler: ball.bowler,
     commentary: ball.commentary,
     score,
@@ -232,16 +235,16 @@ export async function insertBallWithSeq(
        INSERT INTO balls (
          match_id, seq, innings, over, ball_in_over, delivery_in_over,
          legal, runs_bat, extras, extra_type, wicket, wicket_type,
-         batter, bowler, commentary
+         batter, non_striker, bowler, commentary
        )
        SELECT
          next_seq.match_id, next_seq.last_seq, $2, $3, $4, $5,
          $6, $7, $8, $9, $10, $11,
-         $12, $13, $14
+         $12, $13, $14, $15
        FROM next_seq
        RETURNING id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
                  legal, runs_bat, extras, extra_type, wicket, wicket_type,
-                 batter, bowler, commentary, created_at`,
+                 batter, non_striker, bowler, commentary, created_at`,
       [
         matchId,
         delivery.innings,
@@ -255,6 +258,7 @@ export async function insertBallWithSeq(
         delivery.wicket,
         delivery.wicketType,
         delivery.batter,
+        delivery.nonStriker ?? null,
         delivery.bowler,
         null,
       ]
@@ -274,7 +278,7 @@ export async function insertBallWithSeq(
       const inningsRes = await pool.query<BallRow>(
         `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
                 legal, runs_bat, extras, extra_type, wicket, wicket_type,
-                batter, bowler, commentary, created_at
+                batter, non_striker, bowler, commentary, created_at
          FROM balls
          WHERE match_id = $1 AND innings = $2
          ORDER BY seq ASC`,

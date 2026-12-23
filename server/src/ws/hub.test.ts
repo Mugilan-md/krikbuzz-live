@@ -21,6 +21,7 @@ function makeBallEvent(seq: number, matchId = 'demo'): BallEventPayload {
     wicket: false,
     wicketType: null,
     batter: 'Aarav Rao',
+    nonStriker: 'Dev Malhotra',
     bowler: 'Mohit Kapoor',
     commentary: null,
     score: {
@@ -144,6 +145,14 @@ describe('WsHub replay-then-live & broadcast', () => {
 
     const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws?matchId=demo&since=0`);
     openClients.push(ws);
+    const firstBallPromise = new Promise<{ batter: string; nonStriker?: string }>((resolve) => {
+      ws.on('message', (data) => {
+        const msg = JSON.parse(data.toString()) as { type: string; batter?: string; nonStriker?: string };
+        if (msg.type === 'ball' && msg.batter) {
+          resolve({ batter: msg.batter, nonStriker: msg.nonStriker });
+        }
+      });
+    });
     const receivedPromise = collectBalls(ws, 5);
 
     // Wait until socket is registered in buffering mode and DB replay is in-flight
@@ -159,6 +168,9 @@ describe('WsHub replay-then-live & broadcast', () => {
 
     const seqs = await receivedPromise;
     expect(seqs).toEqual([1, 2, 3, 4, 5]);
+    const firstBall = await firstBallPromise;
+    expect(firstBall.nonStriker).toBe('Dev Malhotra');
+    expect(firstBall.batter).not.toBe(firstBall.nonStriker);
   });
 
   it('serializes each broadcast ball once across all connected clients without duplicates or skips', async () => {

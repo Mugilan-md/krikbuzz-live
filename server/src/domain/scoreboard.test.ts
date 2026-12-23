@@ -62,6 +62,7 @@ describe('computeScoreboard', () => {
       currentOverDeliveries: 0,
       currentOverLegalBalls: 0,
       striker: null,
+      nonStriker: null,
       bowler: null,
       lastSeq: 0,
     });

@@ -39,6 +39,7 @@ export function MatchCentreView({
   const [readyForSocket, setReadyForSocket] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<MatchTab>('live');
   const [nonStriker, setNonStriker] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
@@ -48,6 +49,7 @@ export function MatchCentreView({
   const loadInitial = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setErrorStatus(null);
     setReadyForSocket(false);
     try {
       const stateRes = await apiGetMatchState(matchId);
@@ -60,12 +62,18 @@ export function MatchCentreView({
       setMatchState(stateRes);
       setBalls(trimmed);
       const latestWithNonStriker = [...trimmed].reverse().find((b) => Boolean(b.nonStriker));
-      setNonStriker(latestWithNonStriker?.nonStriker ?? null);
+      setNonStriker(stateRes.nonStriker ?? latestWithNonStriker?.nonStriker ?? null);
       const highestSeq = trimmed.reduce((acc, b) => Math.max(acc, b.seq), stateRes.lastSeq);
       setInitialLastSeq(highestSeq);
       setReadyForSocket(true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load match data.');
+      if (err instanceof ApiError) {
+        setError(err.message);
+        setErrorStatus(err.status);
+      } else {
+        setError('Unable to load match data.');
+        setErrorStatus(0);
+      }
     } finally {
       setLoading(false);
     }
@@ -74,6 +82,15 @@ export function MatchCentreView({
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
+
+  // Automatically recover when DB/service is temporarily unavailable (503 or offline)
+  useEffect(() => {
+    if (!error || (errorStatus !== 503 && errorStatus !== 0)) return;
+    const t = window.setTimeout(() => {
+      void loadInitial();
+    }, 4000);
+    return () => window.clearTimeout(t);
+  }, [error, errorStatus, loadInitial]);
 
   const handleBall = useCallback((ball: BallMessage) => {
     setBalls((prev) => {

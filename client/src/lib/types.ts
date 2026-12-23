@@ -40,6 +40,7 @@ export interface MatchStateResponse {
   currentOverDeliveries: number;
   currentOverLegalBalls: number;
   striker: string | null;
+  nonStriker?: string | null;
   bowler: string | null;
   lastSeq: number;
   simulatorRunning: boolean;

@@ -32,8 +32,10 @@ describe('simulator', () => {
     expect(inningsSeen.has(1)).toBe(true);
     expect(inningsSeen.has(2)).toBe(true);
 
-    // Every legal ball has ballInOver in 1..6
+    // Every legal ball has ballInOver in 1..6 and striker !== nonStriker
     for (const d of deliveries) {
+      expect(d.nonStriker).toBeTruthy();
+      expect(d.batter).not.toBe(d.nonStriker);
       expect(d.ballInOver).toBeGreaterThanOrEqual(1);
       expect(d.ballInOver).toBeLessThanOrEqual(6);
       expect(d.over).toBeGreaterThanOrEqual(1);
