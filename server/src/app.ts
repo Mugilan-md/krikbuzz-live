@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,11 +6,13 @@ import cors from 'cors';
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
+import type { Logger } from 'pino';
 import type { AppConfig } from './config.js';
 import type { DbPool } from './db/pool.js';
 import { AppError } from './errors.js';
 import { getErrorCode, isTransientDbError, sanitizeDbErrorMessage } from './db/pool.js';
-import { logger } from './logger.js';
+import { logger as defaultLogger } from './logger.js';
+import { gzipMiddleware } from './middleware/gzip.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createMatchesRouter } from './routes/matches.js';
 import { createPredictionsRouter } from './routes/predictions.js';
@@ -36,6 +39,27 @@ export interface AppDependencies {
   askService?: AskMatchService;
   aiBudget?: AiBudgetRegistry;
   broadcastEvent?: (matchId: string, payload: Record<string, unknown>) => void;
+  httpLogger?: Logger;
+}
+
+const STATIC_EXT_RE = /\.(?:js|css|png|jpg|jpeg|svg|webp|ico|woff2?|ttf|map|json|txt|webmanifest)$/i;
+const SENSITIVE_QUERY_KEYS = new Set(['token', 'auth', 'authorization', 'key', 'api_key', 'apikey', 'password', 'secret', 'jwt']);
+
+function sanitizeUrlPath(rawUrl: string | undefined): string {
+  if (!rawUrl) return '/';
+  const qIdx = rawUrl.indexOf('?');
+  if (qIdx === -1) return rawUrl;
+  const pathname = rawUrl.slice(0, qIdx);
+  const params = new URLSearchParams(rawUrl.slice(qIdx + 1));
+  const kept: string[] = [];
+  for (const [k, v] of params.entries()) {
+    if (SENSITIVE_QUERY_KEYS.has(k.toLowerCase())) {
+      kept.push(`${k}=[redacted]`);
+    } else {
+      kept.push(`${k}=${v}`);
+    }
+  }
+  return kept.length > 0 ? `${pathname}?${kept.join('&')}` : pathname;
 }
 
 export function createApp(deps: AppDependencies): Express {
@@ -49,7 +73,9 @@ export function createApp(deps: AppDependencies): Express {
     askRateLimiter,
     aiBudget = new AiBudgetRegistry(),
     broadcastEvent,
+    httpLogger = defaultLogger,
   } = deps;
+  const logger = httpLogger;
 
   if (!deps.aiBudget) {
     aiBudget.register({
@@ -123,12 +149,37 @@ export function createApp(deps: AppDependencies): Express {
       origin: false, // same-origin default
     })
   );
-  app.use(express.json({ limit: '64kb' }));
+  app.use(gzipMiddleware);
+  app.use(express.json({ limit: '20kb' }));
   app.use(
     pinoHttp({
       logger,
+      genReqId: () => crypto.randomUUID(),
+      // Slim request logs: NEVER log headers, cookies, Authorization, bodies, or client IPs
+      serializers: {
+        req: (req) => ({
+          id: req.id,
+          method: req.method,
+          path: sanitizeUrlPath(req.url),
+        }),
+        res: (res) => ({
+          statusCode: res.statusCode,
+        }),
+      },
+      customProps: (req, res) => ({
+        reqId: req.id,
+        method: req.method,
+        path: sanitizeUrlPath(req.url),
+        statusCode: res.statusCode,
+      }),
       autoLogging: {
-        ignore: (req) => req.url === '/api/health',
+        ignore: (req) => {
+          const url = req.url ?? '';
+          const pathname = url.split('?')[0] ?? '';
+          if (pathname === '/api/health') return true;
+          if (pathname.startsWith('/assets/')) return true;
+          return STATIC_EXT_RE.test(pathname);
+        },
       },
     })
   );
@@ -217,6 +268,16 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
 
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'type' in err &&
+      (err as { type?: unknown }).type === 'entity.too.large'
+    ) {
+      res.status(413).json({ error: 'payload_too_large', message: 'Request body exceeds 20 KB limit' });
+      return;
+    }
+
     if (isTransientDbError(err)) {
       logger.warn(
         { code: getErrorCode(err), error: sanitizeDbErrorMessage(err) },
@@ -229,7 +290,7 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
 
-    logger.error({ err }, 'Unhandled server error');
+    logger.error({ error: sanitizeDbErrorMessage(err) }, 'Unhandled server error');
     res.status(500).json({ error: 'internal_error', message: 'An unexpected error occurred' });
   });
 

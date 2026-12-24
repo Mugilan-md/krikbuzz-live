@@ -10,6 +10,7 @@ import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
+import { startRetentionJob } from './services/retention.js';
 import {
   handleBallForOverScoring,
   sweepUnscoredPredictions,
@@ -179,6 +180,15 @@ async function main(): Promise<void> {
   const sweepTimer = setInterval(runSweep, 30_000);
   sweepTimer.unref();
 
+  // Background retention job (small batches, never on hot path)
+  const stopRetention = startRetentionJob(pool, {
+    ballRetention: config.DEMO_BALL_RETENTION,
+    chatRetention: config.CHAT_RETENTION,
+    summaryRetention: config.SUMMARY_RETENTION,
+    batchSize: 500,
+    unscoredGraceMinutes: 60,
+  });
+
   server.listen(config.PORT, '0.0.0.0', () => {
     logger.info(
       { host: '0.0.0.0', port: config.PORT, env: config.NODE_ENV, simIntervalMs: config.SIM_INTERVAL_MS },
@@ -207,6 +217,7 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'Shutting down');
     clearInterval(memTimer);
     clearInterval(sweepTimer);
+    stopRetention();
     demoSimulator.pause();
     await wsHub.close();
     server.close(async () => {
