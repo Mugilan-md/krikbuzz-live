@@ -603,11 +603,68 @@ export async function executeAskTool(
       }
 
       if (falls.length === 0) {
+        const isCurrentInningsLookup = effectiveScope === 'all' || effectiveScope === 'current_innings';
+        if (isCurrentInningsLookup && currentInnings > 1) {
+          const prevInnings = currentInnings - 1;
+          const prevRes = await queryWithRetry<{
+            seq: number;
+            innings: number;
+            over: number;
+            ball_in_over: number;
+            runs_bat: number;
+            extras: number;
+            wicket: boolean;
+            batter: string;
+            wicket_type: string | null;
+          }>(
+            pool,
+            `SELECT seq, innings, over, ball_in_over, runs_bat, extras, wicket, batter, wicket_type
+             FROM balls WHERE match_id = $1 AND innings = $2
+             ORDER BY seq ASC`,
+            [matchId, prevInnings]
+          );
+          let pRuns = 0;
+          let pWkts = 0;
+          let prevLast: {
+            wicketNum: number;
+            runsAtFall: number;
+            overLabel: string;
+            batter: string;
+            wicketType: string | null;
+          } | null = null;
+          for (const b of prevRes.rows) {
+            pRuns += b.runs_bat + b.extras;
+            if (b.wicket) {
+              pWkts += 1;
+              prevLast = {
+                wicketNum: pWkts,
+                runsAtFall: pRuns,
+                overLabel: `${b.over - 1}.${b.ball_in_over}`,
+                batter: b.batter,
+                wicketType: b.wicket_type,
+              };
+            }
+          }
+          if (prevLast) {
+            const answer =
+              `No wicket has fallen yet in the current innings (${formatMatchInningsLabel(currentInnings)}). ` +
+              `Last wicket of the previous innings (${formatMatchInningsLabel(prevInnings)}): ` +
+              `${prevLast.wicketNum}/${prevLast.runsAtFall} (${prevLast.overLabel} ov) ${prevLast.batter}${prevLast.wicketType ? `, ${prevLast.wicketType}` : ''}.`;
+            return {
+              tool: call.name,
+              scopeLabel: targetLabel,
+              ballCount: ballRes.rows.length,
+              answer,
+              data: { wickets: 0, falls: [], previousLastWicket: prevLast },
+            };
+          }
+        }
+
         return {
           tool: call.name,
           scopeLabel: targetLabel,
           ballCount: ballRes.rows.length,
-          answer: `0 wickets have fallen in ${targetLabel} (${formatInt(ballRes.rows.length)} balls).`,
+          answer: `No wicket has fallen yet in ${targetLabel}.`,
           data: { wickets: 0, falls: [] },
         };
       }

@@ -10,6 +10,8 @@
  *   npx --workspace=server tsx ../scripts/eval-ask.ts
  */
 import { isRefusalOrInjection, REFUSAL_LINE, routeQuestionByRules } from '../server/src/ai/askRouter.js';
+import { executeAskTool } from '../server/src/ai/askTools.js';
+import type { DbPool } from '../server/src/db/pool.js';
 
 interface FixtureBall {
   innings: number;
@@ -169,6 +171,35 @@ console.log(`Independent fixture totals: runs=${totalRuns}, wickets=${totalWicke
 console.log(`Set 1 (core):               ${s1Pass}/${s1Total} (${((s1Pass / s1Total) * 100).toFixed(1)}%)`);
 console.log(`Set 2 (paraphrase/typos):   ${s2Pass}/${s2Total} (${((s2Pass / s2Total) * 100).toFixed(1)}%)`);
 console.log(`TOTAL EVAL SCORE:           ${s1Pass + s2Pass}/${CASES.length} (${(((s1Pass + s2Pass) / CASES.length) * 100).toFixed(1)}%) — 0 LLM calls used`);
+
+async function verifyZeroWicketPrevInnings(): Promise<void> {
+  const rows = [
+    { seq: 1, innings: 1, over: 1, ball_in_over: 1, runs_bat: 4, extras: 0, wicket: false, batter: 'Aarav Rao', wicket_type: null },
+    { seq: 2, innings: 1, over: 1, ball_in_over: 2, runs_bat: 0, extras: 0, wicket: true, batter: 'Aarav Rao', wicket_type: 'run-out' },
+    { seq: 3, innings: 2, over: 1, ball_in_over: 1, runs_bat: 1, extras: 0, wicket: false, batter: 'Kiran Das', wicket_type: null },
+  ];
+  const mockPool = {
+    query: async (sql: string, params: unknown[]) => {
+      if (sql.includes('ORDER BY seq DESC LIMIT 1')) return { rows: [{ innings: 2, over: 1 }] };
+      if (sql.includes('COUNT(*)::text AS cnt')) return { rows: [{ cnt: '1' }] };
+      if (sql.includes('SELECT seq, innings, over, ball_in_over')) {
+        return { rows: rows.filter((r) => r.innings === Number(params[1])) };
+      }
+      return { rows: [] };
+    },
+  } as unknown as DbPool;
+
+  const q1 = await executeAskTool(mockPool, 'demo', { name: 'fall_of_wickets', args: { lastOnly: true }, scope: 'all' });
+  const q2 = await executeAskTool(mockPool, 'demo', { name: 'fall_of_wickets', args: {}, scope: 'all' });
+  const expected = 'No wicket has fallen yet in the current innings (Match 1 · Innings 2).';
+  const expectedPrev = '1/4 (0.2 ov) Aarav Rao, run-out';
+  const ok1 = q1.answer.startsWith(expected) && q1.answer.includes(expectedPrev);
+  const ok2 = q2.answer.startsWith(expected) && q2.answer.includes(expectedPrev);
+  console.log(`Zero-wicket fallback check: ${ok1 && ok2 ? '2/2 (100.0%)' : 'FAIL'}`);
+  if (!ok1 || !ok2) process.exit(1);
+}
+
+void verifyZeroWicketPrevInnings();
 
 if (s1Pass + s2Pass !== CASES.length) {
   process.exit(1);
