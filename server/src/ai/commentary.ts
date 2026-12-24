@@ -112,6 +112,21 @@ export interface CommentaryUpgraderOptions {
   fetchFn?: typeof fetch;
 }
 
+const COMMENTARY_SYSTEM_PROMPT = [
+  'You write plain, varied, strictly factual cricket ball-by-ball commentary (max 20 words per line).',
+  'Use ONLY facts present in that ball object: bowler, batter, non-striker name if needed, runs, extras and their exact type, wicket and its exact type, over.ball label, and score snapshot.',
+  'Do NOT mention shot direction, shot names (drive, pull, cut, push, nudge, defend, flick, loft, etc.), fielding positions (cover, point, slip, midwicket, deep, keeper, gap, etc.), field settings, delivery type or pace (yorker, bouncer, swing, seam, spin, short, full, length, etc.), pitch, weather, crowd, emotions, intent, or any earlier ball.',
+  'Do NOT say which batter is at which end or who takes strike.',
+  'Wickets: use the exact dismissal type. Run-outs MUST NOT mention or credit the bowler; only bowled, lbw, caught, and stumped may mention the bowler.',
+  'Extras: explicitly say wide, no ball, bye, or leg bye.',
+  'Good examples:',
+  '- "Arjun Pillai takes 1 run off Tarun Bhatia. 15/0 after 2.2."',
+  '- "FOUR! Kiran Das hits Tarun Bhatia for 4. 20/0 after 3.1."',
+  '- "Dot ball. No run for Kiran Das off Tarun Bhatia. 15/0 after 2.3."',
+  '- "WICKET (run-out)! Kiran Das is run out. 21/1 after 3.2."',
+  'Return ONLY a JSON array: [{"seq":number,"text":string}]',
+].join('\n');
+
 const AUTH_DISABLE_MS = 60 * 60 * 1000; // 1 hour
 
 /**
@@ -170,18 +185,35 @@ export class CommentaryUpgrader {
 
     if (rows.length === 0) return 0;
 
-    const compactData = rows.map((r) => ({
-      seq: r.seq,
-      label: `${r.over - 1}.${r.ball_in_over}`,
-      batter: r.batter,
-      nonStriker: r.non_striker ?? undefined,
-      bowler: r.bowler,
-      runs: r.runs_bat,
-      extras: r.extras,
-      extraType: r.extra_type ?? undefined,
-      wicket: r.wicket,
-      wicketType: r.wicket_type ?? undefined,
-    }));
+    // Fetch running score prior to this over so every ball carries an exact score snapshot
+    const priorRes = await pool.query<{ runs: string; wickets: string }>(
+      `SELECT
+         COALESCE(SUM(runs_bat + extras), 0)::text AS runs,
+         COALESCE(SUM(CASE WHEN wicket THEN 1 ELSE 0 END), 0)::text AS wickets
+       FROM balls
+       WHERE match_id = $1 AND innings = $2 AND over < $3`,
+      [matchId, innings, over]
+    );
+    let runningRuns = Number(priorRes.rows[0]?.runs ?? '0');
+    let runningWickets = Number(priorRes.rows[0]?.wickets ?? '0');
+
+    const compactData = rows.map((r) => {
+      runningRuns += r.runs_bat + r.extras;
+      if (r.wicket) runningWickets += 1;
+      return {
+        seq: r.seq,
+        label: `${r.over - 1}.${r.ball_in_over}`,
+        batter: r.batter,
+        nonStriker: r.non_striker ?? undefined,
+        bowler: r.bowler,
+        runs: r.runs_bat,
+        extras: r.extras,
+        extraType: r.extra_type ?? undefined,
+        wicket: r.wicket,
+        wicketType: r.wicket_type ?? undefined,
+        score: `${runningRuns}/${runningWickets}`,
+      };
+    });
 
     const bySeq = new Map(compactData.map((b) => [b.seq, b]));
 
@@ -206,6 +238,7 @@ export class CommentaryUpgrader {
         const check = validateCommentaryLine(item.text, {
           names: allowedNames,
           data: ball,
+          ball,
         });
         if (!check.valid) {
           logger.debug(
@@ -255,22 +288,20 @@ export class CommentaryUpgrader {
           'x-goog-api-key': cfg.apiKey,
         },
         body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: COMMENTARY_SYSTEM_PROMPT }],
+          },
           contents: [
             {
               parts: [
                 {
-                  text: [
-                    'Rewrite one lively, grounded cricket commentary line per ball (max 25 words each).',
-                    'Use ONLY names and numbers present in that ball object. Never invent stats, teams, or player history.',
-                    'Return ONLY a JSON array: [{"seq":number,"text":string}]',
-                    JSON.stringify(balls),
-                  ].join('\n'),
+                  text: JSON.stringify(balls),
                 },
               ],
             },
           ],
           generationConfig: {
-            temperature: 0.4,
+            temperature: 0.3,
             maxOutputTokens: 512,
             ...(cfg.model.startsWith('gemini-3.5')
               ? { thinkingConfig: { thinkingLevel: 'MINIMAL' } }
@@ -337,13 +368,6 @@ export class CommentaryUpgrader {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
-      const prompt = [
-        'Rewrite one lively, grounded cricket commentary line per ball (max 25 words each).',
-        'Use ONLY names and numbers present in that ball object. Never invent stats, teams, or player history.',
-        'Return ONLY a JSON array: [{"seq":number,"text":string}]',
-        JSON.stringify(balls),
-      ].join('\n');
-
       const res = await this.fetchFn('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         signal: controller.signal,
@@ -353,9 +377,12 @@ export class CommentaryUpgrader {
         },
         body: JSON.stringify({
           model: cfg.model,
-          temperature: 0.4,
+          temperature: 0.3,
           max_tokens: 768,
-          messages: [{ role: 'user', content: prompt }],
+          messages: [
+            { role: 'system', content: COMMENTARY_SYSTEM_PROMPT },
+            { role: 'user', content: JSON.stringify(balls) },
+          ],
         }),
       });
 

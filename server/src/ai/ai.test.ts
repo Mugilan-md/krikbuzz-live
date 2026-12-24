@@ -28,13 +28,127 @@ describe('grounding validators', () => {
 
   it('accepts a valid grounded commentary line', () => {
     const res = validateCommentaryLine(
-      'FOUR! Aarav Rao drives Mohit Kapoor cleanly for 4 runs, taking it to 42/2.',
+      'FOUR! Aarav Rao hits Mohit Kapoor cleanly for 4 runs, taking it to 42/2.',
       { names: ['Aarav Rao', 'Dev Malhotra', 'Mohit Kapoor'], data: sampleBall }
     );
     expect(res.valid).toBe(true);
   });
 
-  it('rejects invented numbers, invented names, external players, and >25 words', () => {
+  it('rejects invented details, banned vocabulary, and accepts plain factual lines', () => {
+    const singleBall = {
+      label: '2.2',
+      batter: 'Arjun Pillai',
+      nonStriker: 'Kiran Das',
+      bowler: 'Tarun Bhatia',
+      runs: 1,
+      extras: 0,
+      extraType: null,
+      wicket: false,
+      wicketType: null,
+      score: '15/0',
+    };
+    const dotBall = { ...singleBall, label: '2.3', runs: 0 };
+    const fourBall = { ...singleBall, label: '3.1', batter: 'Kiran Das', runs: 4, score: '20/0' };
+    const runOutBall = { ...singleBall, label: '3.2', batter: 'Kiran Das', runs: 0, wicket: true, wicketType: 'run-out', score: '21/1' };
+    const wideBall = { ...singleBall, label: '3.3', runs: 0, extras: 1, extraType: 'wide', score: '22/1' };
+    const names = ['Arjun Pillai', 'Kiran Das', 'Tarun Bhatia'];
+
+    // Exact sample lines requested to reject
+    expect(
+      validateCommentaryLine(
+        "Arjun Pillai nudges Tarun Bhatia for a quick single, Kiran Das moves to the non-striker's end.",
+        { names, data: singleBall, ball: singleBall }
+      ).valid
+    ).toBe(false);
+    expect(
+      validateCommentaryLine(
+        'Kiran Das pushes Tarun Bhatia into the covers for a sharp single.',
+        { names, data: singleBall, ball: singleBall }
+      ).valid
+    ).toBe(false);
+    expect(
+      validateCommentaryLine(
+        'Tarun Bhatia keeps it tight, Kiran Das unable to find the gap this time.',
+        { names, data: dotBall, ball: dotBall }
+      ).valid
+    ).toBe(false);
+
+    // Exact sample lines requested to accept
+    expect(
+      validateCommentaryLine(
+        'Arjun Pillai takes 1 run off Tarun Bhatia. 15/0 after 2.2.',
+        { names, data: singleBall, ball: singleBall }
+      ).valid
+    ).toBe(true);
+    expect(
+      validateCommentaryLine(
+        'FOUR! Kiran Das hits Tarun Bhatia for 4. 20/0 after 3.1.',
+        { names, data: fourBall, ball: fourBall }
+      ).valid
+    ).toBe(true);
+
+    // Run-out: must reject bowler credit or wrong dismissal word, accept factual run-out
+    expect(
+      validateCommentaryLine(
+        'WICKET! Tarun Bhatia strikes, Kiran Das is run out. 21/1 after 3.2.',
+        { names, data: runOutBall, ball: runOutBall }
+      ).valid
+    ).toBe(false);
+    expect(
+      validateCommentaryLine(
+        'WICKET! Kiran Das is caught. 21/1 after 3.2.',
+        { names, data: runOutBall, ball: runOutBall }
+      ).valid
+    ).toBe(false);
+    expect(
+      validateCommentaryLine(
+        'WICKET (run-out)! Kiran Das is run out. 21/1 after 3.2.',
+        { names, data: runOutBall, ball: runOutBall }
+      ).valid
+    ).toBe(true);
+
+    // Wide: must mention wide
+    expect(
+      validateCommentaryLine(
+        '1 extra from Tarun Bhatia to Arjun Pillai. 22/1 after 3.3.',
+        { names, data: wideBall, ball: wideBall }
+      ).valid
+    ).toBe(false);
+    expect(
+      validateCommentaryLine(
+        'Wide from Tarun Bhatia to Arjun Pillai, 1 extra. 22/1 after 3.3.',
+        { names, data: wideBall, ball: wideBall }
+      ).valid
+    ).toBe(true);
+
+    // Wrong over.ball label, dot ball mentioning runs, false dismissal, boundary mismatch
+    expect(
+      validateCommentaryLine(
+        'Arjun Pillai takes 1 run off Tarun Bhatia. 15/0 after 2.5.',
+        { names, data: singleBall, ball: singleBall }
+      ).valid
+    ).toBe(false);
+    expect(
+      validateCommentaryLine(
+        'Dot ball, 2 runs to Kiran Das off Tarun Bhatia. 15/0 after 2.3.',
+        { names, data: dotBall, ball: dotBall }
+      ).valid
+    ).toBe(false);
+    expect(
+      validateCommentaryLine(
+        'WICKET! Arjun Pillai is bowled by Tarun Bhatia. 15/0 after 2.2.',
+        { names, data: singleBall, ball: singleBall }
+      ).valid
+    ).toBe(false);
+    expect(
+      validateCommentaryLine(
+        'SIX! Kiran Das hits Tarun Bhatia for 4. 20/0 after 3.1.',
+        { names, data: fourBall, ball: fourBall }
+      ).valid
+    ).toBe(false);
+  });
+
+  it('rejects invented numbers, invented names, external players, and >20 words', () => {
     expect(
       validateCommentaryLine('Aarav Rao hits his 50th career boundary for 4 runs.', {
         names: ['Aarav Rao', 'Mohit Kapoor'],
@@ -57,7 +171,7 @@ describe('grounding validators', () => {
     ).toBe(false);
 
     expect(
-      validateCommentaryLine('word '.repeat(26), {
+      validateCommentaryLine('word '.repeat(21), {
         names: ['Aarav Rao'],
         data: sampleBall,
       }).valid
@@ -412,6 +526,9 @@ describe('Ask router, refusals, injection & budget guard', () => {
 
     const mockPool = {
       query: async (sql: string) => {
+        if (sql.includes('COALESCE(SUM(runs_bat + extras)')) {
+          return { rows: [{ runs: '0', wickets: '0' }] };
+        }
         if (sql.includes('SELECT seq')) {
           return {
             rows: [
