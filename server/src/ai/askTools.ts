@@ -220,10 +220,24 @@ export async function executeAskTool(
       const overs = formatOvers(legal);
       const rr = formatRunRate(runs, legal);
 
+      const creaseRes = await queryWithRetry<{
+        batter: string;
+        non_striker: string | null;
+        bowler: string;
+      }>(
+        pool,
+        'SELECT batter, non_striker, bowler FROM balls WHERE match_id = $1 ORDER BY seq DESC LIMIT 1',
+        [matchId]
+      );
+      const crease = creaseRes.rows[0];
+      const creaseSuffix = crease
+        ? ` At the crease: ${crease.batter}*${crease.non_striker ? ` and ${crease.non_striker}` : ''}; bowler: ${crease.bowler}.`
+        : '';
+
       const answer =
         call.name === 'run_rate'
           ? `In ${targetLabel} (${formatInt(count)} balls), the run rate is ${rr} (${runs}/${wickets} in ${overs} overs).`
-          : `In ${targetLabel} (${formatInt(count)} balls), the score is ${runs}/${wickets} in ${overs} overs (run rate ${rr}).`;
+          : `In ${targetLabel} (${formatInt(count)} balls), the score is ${runs}/${wickets} in ${overs} overs (run rate ${rr}).${creaseSuffix}`;
 
       return {
         tool: call.name,
