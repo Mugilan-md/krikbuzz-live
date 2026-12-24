@@ -201,7 +201,7 @@ describe('Ask router, refusals, injection & budget guard', () => {
     const budget = new AiBudgetRegistry();
     const svc = new AskMatchService({
       preferredPlanner: null,
-      fallbackPlanner: null,
+      groqPlanner: null,
       budget,
     });
     const fakePool = {
@@ -222,6 +222,70 @@ describe('Ask router, refusals, injection & budget guard', () => {
     }
     // 10th call stopped at 90% cap (9/10)
     expect(budget.canConsume('p1')).toBe(false);
+  });
+
+  it('caps commentary at 60% of unified daily budget while reserving 30% for Ask and summary', () => {
+    const budget = new AiBudgetRegistry(() => 20_000);
+    budget.register({
+      id: 'gemini:gemini-3.1-flash-lite',
+      provider: 'gemini',
+      model: 'gemini-3.1-flash-lite',
+      rpmLimit: 1000,
+      rpdLimit: 10,
+      reserveRatio: 0.9,
+      commentaryDailyShare: 0.6,
+    });
+
+    // Commentary can consume 6 calls (60% of 10)
+    for (let i = 0; i < 6; i += 1) {
+      expect(budget.canConsume('gemini:gemini-3.1-flash-lite', 'commentary')).toBe(true);
+      budget.consume('gemini:gemini-3.1-flash-lite', 'commentary');
+    }
+    // 7th commentary call is blocked to preserve reserve
+    expect(budget.canConsume('gemini:gemini-3.1-flash-lite', 'commentary')).toBe(false);
+
+    // Ask and summary share the same unified daily counter and can use the remaining 30% (calls 7..9)
+    expect(budget.canConsume('gemini:gemini-3.1-flash-lite', 'ask')).toBe(true);
+    budget.consume('gemini:gemini-3.1-flash-lite', 'ask');
+    expect(budget.canConsume('gemini:gemini-3.1-flash-lite', 'summary')).toBe(true);
+    budget.consume('gemini:gemini-3.1-flash-lite', 'summary');
+    expect(budget.canConsume('gemini:gemini-3.1-flash-lite', 'ask')).toBe(true);
+    budget.consume('gemini:gemini-3.1-flash-lite', 'ask');
+
+    // 10th total call blocked at 90% overall cap
+    expect(budget.canConsume('gemini:gemini-3.1-flash-lite', 'ask')).toBe(false);
+
+    const snap = budget.getSnapshots().find((s) => s.id === 'gemini:gemini-3.1-flash-lite');
+    expect(snap).toMatchObject({
+      rpdUsed: 9,
+      rpdLimit: 10,
+      rpdCap: 9,
+      rpdCommentaryCap: 6,
+      commentaryUsedToday: 6,
+    });
+  });
+
+  it('uses unified per-model counter shared across commentary and Ask', () => {
+    const budget = new AiBudgetRegistry(() => 30_000);
+    budget.register({
+      id: 'gemini:gemini-3.1-flash-lite',
+      provider: 'gemini',
+      model: 'gemini-3.1-flash-lite',
+      rpmLimit: 1000,
+      rpdLimit: 10,
+      reserveRatio: 0.9,
+      commentaryDailyShare: 0.6,
+    });
+
+    for (let i = 0; i < 4; i += 1) budget.consume('gemini:gemini-3.1-flash-lite', 'ask');
+    for (let i = 0; i < 5; i += 1) budget.consume('gemini:gemini-3.1-flash-lite', 'commentary');
+
+    // Combined 9/10 hits the 90% overall cap even though commentary is only 5/6
+    expect(budget.canConsume('gemini:gemini-3.1-flash-lite', 'commentary')).toBe(false);
+    expect(budget.canConsume('gemini:gemini-3.1-flash-lite', 'ask')).toBe(false);
+    const snap = budget.getSnapshots().find((s) => s.id === 'gemini:gemini-3.1-flash-lite');
+    expect(snap?.rpdUsed).toBe(9);
+    expect(snap?.commentaryUsedToday).toBe(5);
   });
 
   it('disables Gemini for 1 hour on HTTP 401, falls back to Groq, and skips Gemini on next call', async () => {

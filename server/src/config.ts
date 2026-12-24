@@ -28,11 +28,15 @@ const envSchema = z.object({
   GEMINI_RPD_LIMIT: z.coerce.number().int().positive().default(500),
   GROQ_RPM_LIMIT: z.coerce.number().int().positive().default(30),
   GROQ_RPD_LIMIT: z.coerce.number().int().positive().default(100),
-  COMMENTARY_PREFERRED_MODEL: z.string().default('gemma-4-31b-it'),
-  COMMENTARY_FALLBACK_MODEL: z.string().default('gemini-3.1-flash-lite'),
+  COMMENTARY_PREFERRED_MODEL: z.string().default('gemini-3.1-flash-lite'),
+  COMMENTARY_FALLBACK_MODEL: z.string().default('gemini-3.5-flash-lite'),
   COMMENTARY_GROQ_MODEL: z.string().default('qwen/qwen3.8-27b'),
+  ENABLE_GEMMA_COMMENTARY: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  COMMENTARY_RPD_SHARE: z.coerce.number().min(0.1).max(0.9).default(0.6),
   ASK_PLANNER_MODEL: z.string().default('gemini-3.1-flash-lite'),
-  ASK_PLANNER_FALLBACK_MODEL: z.string().default('gemini-3.5-flash-lite'),
   ASK_PLANNER_GROQ_MODEL: z.string().default('qwen/qwen3.8-27b'),
   GEMMA_RPM_LIMIT: z.coerce.number().int().positive().default(30),
   GEMMA_RPD_LIMIT: z.coerce.number().int().positive().default(14400),
@@ -64,8 +68,9 @@ export interface AppConfig {
   COMMENTARY_PREFERRED_MODEL: string;
   COMMENTARY_FALLBACK_MODEL: string;
   COMMENTARY_GROQ_MODEL: string;
+  ENABLE_GEMMA_COMMENTARY: boolean;
+  COMMENTARY_RPD_SHARE: number;
   ASK_PLANNER_MODEL: string;
-  ASK_PLANNER_FALLBACK_MODEL: string;
   ASK_PLANNER_GROQ_MODEL: string;
   GEMMA_RPM_LIMIT: number;
   GEMMA_RPD_LIMIT: number;

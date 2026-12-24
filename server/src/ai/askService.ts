@@ -19,7 +19,6 @@ export interface AskModelConfig {
 
 export interface AskServiceOptions {
   preferredPlanner: AskModelConfig | null;
-  fallbackPlanner: AskModelConfig | null;
   groqPlanner?: AskModelConfig | null;
   budget: AiBudgetRegistry;
   timeoutMs?: number;
@@ -174,16 +173,15 @@ export class AskMatchService {
   ): Promise<AskToolCall | null> {
     const chain = [
       this.options.preferredPlanner,
-      this.options.fallbackPlanner,
       this.options.groqPlanner ?? null,
     ].filter((c): c is AskModelConfig => c !== null && Boolean(c.apiKey));
 
     const knownLower = new Set(knownPlayers.map((p) => p.toLowerCase()));
 
     for (const cfg of chain) {
-      if (!this.options.budget.canConsume(cfg.id)) continue;
+      if (!this.options.budget.canConsume(cfg.id, 'ask')) continue;
 
-      this.options.budget.consume(cfg.id);
+      this.options.budget.consume(cfg.id, 'ask');
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 

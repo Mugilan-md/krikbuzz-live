@@ -66,52 +66,44 @@ async function main(): Promise<void> {
 
   const aiBudget = new AiBudgetRegistry();
   aiBudget.register({
-    id: `commentary:preferred:${config.COMMENTARY_PREFERRED_MODEL}`,
+    id: `gemini:${config.COMMENTARY_PREFERRED_MODEL}`,
     provider: 'gemini',
     model: config.COMMENTARY_PREFERRED_MODEL,
-    rpmLimit: config.GEMMA_RPM_LIMIT,
-    rpdLimit: config.GEMMA_RPD_LIMIT,
+    rpmLimit: config.GEMINI_RPM_LIMIT,
+    rpdLimit: config.GEMINI_RPD_LIMIT,
+    commentaryDailyShare: config.COMMENTARY_RPD_SHARE,
   });
   aiBudget.register({
-    id: `commentary:fallback:${config.COMMENTARY_FALLBACK_MODEL}`,
+    id: `gemini:${config.COMMENTARY_FALLBACK_MODEL}`,
     provider: 'gemini',
     model: config.COMMENTARY_FALLBACK_MODEL,
     rpmLimit: config.GEMINI_RPM_LIMIT,
     rpdLimit: config.GEMINI_RPD_LIMIT,
+    commentaryDailyShare: config.COMMENTARY_RPD_SHARE,
   });
   aiBudget.register({
-    id: `planner:preferred:${config.ASK_PLANNER_MODEL}`,
-    provider: 'gemini',
-    model: config.ASK_PLANNER_MODEL,
-    rpmLimit: config.GEMINI_RPM_LIMIT,
-    rpdLimit: config.GEMINI_RPD_LIMIT,
-  });
-  aiBudget.register({
-    id: `planner:fallback:${config.ASK_PLANNER_FALLBACK_MODEL}`,
-    provider: 'gemini',
-    model: config.ASK_PLANNER_FALLBACK_MODEL,
-    rpmLimit: config.GEMINI_RPM_LIMIT,
-    rpdLimit: config.GEMINI_RPD_LIMIT,
-  });
-  aiBudget.register({
-    id: `commentary:groq:${config.COMMENTARY_GROQ_MODEL}`,
+    id: `groq:${config.COMMENTARY_GROQ_MODEL}`,
     provider: 'groq',
     model: config.COMMENTARY_GROQ_MODEL,
     rpmLimit: config.GROQ_RPM_LIMIT,
     rpdLimit: config.GROQ_RPD_LIMIT,
+    commentaryDailyShare: config.COMMENTARY_RPD_SHARE,
   });
-  aiBudget.register({
-    id: `planner:groq:${config.ASK_PLANNER_GROQ_MODEL}`,
-    provider: 'groq',
-    model: config.ASK_PLANNER_GROQ_MODEL,
-    rpmLimit: config.GROQ_RPM_LIMIT,
-    rpdLimit: config.GROQ_RPD_LIMIT,
-  });
+  if (config.ENABLE_GEMMA_COMMENTARY) {
+    aiBudget.register({
+      id: 'gemini:gemma-4-31b-it',
+      provider: 'gemini',
+      model: 'gemma-4-31b-it',
+      rpmLimit: config.GEMMA_RPM_LIMIT,
+      rpdLimit: config.GEMMA_RPD_LIMIT,
+      commentaryDailyShare: config.COMMENTARY_RPD_SHARE,
+    });
+  }
 
   const commentaryUpgrader = new CommentaryUpgrader({
     preferred: config.GEMINI_API_KEY
       ? {
-          id: `commentary:preferred:${config.COMMENTARY_PREFERRED_MODEL}`,
+          id: `gemini:${config.COMMENTARY_PREFERRED_MODEL}`,
           provider: 'gemini',
           model: config.COMMENTARY_PREFERRED_MODEL,
           apiKey: config.GEMINI_API_KEY,
@@ -119,7 +111,7 @@ async function main(): Promise<void> {
       : null,
     fallback: config.GEMINI_API_KEY
       ? {
-          id: `commentary:fallback:${config.COMMENTARY_FALLBACK_MODEL}`,
+          id: `gemini:${config.COMMENTARY_FALLBACK_MODEL}`,
           provider: 'gemini',
           model: config.COMMENTARY_FALLBACK_MODEL,
           apiKey: config.GEMINI_API_KEY,
@@ -127,12 +119,21 @@ async function main(): Promise<void> {
       : null,
     groqFallback: config.GROQ_API_KEY
       ? {
-          id: `commentary:groq:${config.COMMENTARY_GROQ_MODEL}`,
+          id: `groq:${config.COMMENTARY_GROQ_MODEL}`,
           provider: 'groq',
           model: config.COMMENTARY_GROQ_MODEL,
           apiKey: config.GROQ_API_KEY,
         }
       : null,
+    gemmaOptional:
+      config.ENABLE_GEMMA_COMMENTARY && config.GEMINI_API_KEY
+        ? {
+            id: 'gemini:gemma-4-31b-it',
+            provider: 'gemini',
+            model: 'gemma-4-31b-it',
+            apiKey: config.GEMINI_API_KEY,
+          }
+        : null,
     budget: aiBudget,
   });
 

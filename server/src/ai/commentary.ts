@@ -106,6 +106,7 @@ export interface CommentaryUpgraderOptions {
   preferred: CommentaryModelConfig | null;
   fallback: CommentaryModelConfig | null;
   groqFallback?: CommentaryModelConfig | null;
+  gemmaOptional?: CommentaryModelConfig | null;
   budget: AiBudgetRegistry;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
@@ -141,6 +142,7 @@ export class CommentaryUpgrader {
       this.options.preferred,
       this.options.fallback,
       this.options.groqFallback ?? null,
+      this.options.gemmaOptional ?? null,
     ].filter((c): c is CommentaryModelConfig => c !== null && Boolean(c.apiKey));
     if (chain.length === 0) return 0;
 
@@ -184,9 +186,9 @@ export class CommentaryUpgrader {
     const bySeq = new Map(compactData.map((b) => [b.seq, b]));
 
     for (const cfg of chain) {
-      if (!this.options.budget.canConsume(cfg.id)) continue;
+      if (!this.options.budget.canConsume(cfg.id, 'commentary')) continue;
 
-      this.options.budget.consume(cfg.id);
+      this.options.budget.consume(cfg.id, 'commentary');
       const lines =
         cfg.provider === 'groq'
           ? await this.callGroq(cfg, compactData)

@@ -29,15 +29,17 @@ services:
       - key: GROQ_RPD_LIMIT
         value: "100"
       - key: COMMENTARY_PREFERRED_MODEL
-        value: "gemma-4-31b-it"
-      - key: COMMENTARY_FALLBACK_MODEL
         value: "gemini-3.1-flash-lite"
+      - key: COMMENTARY_FALLBACK_MODEL
+        value: "gemini-3.5-flash-lite"
       - key: COMMENTARY_GROQ_MODEL
         value: "qwen/qwen3.8-27b"
+      - key: ENABLE_GEMMA_COMMENTARY
+        value: "false"
+      - key: COMMENTARY_RPD_SHARE
+        value: "0.6"
       - key: ASK_PLANNER_MODEL
         value: "gemini-3.1-flash-lite"
-      - key: ASK_PLANNER_FALLBACK_MODEL
-        value: "gemini-3.5-flash-lite"
       - key: ASK_PLANNER_GROQ_MODEL
         value: "qwen/qwen3.8-27b"
       - key: GEMMA_RPM_LIMIT

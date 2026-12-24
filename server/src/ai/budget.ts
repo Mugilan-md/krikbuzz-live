@@ -1,15 +1,21 @@
 /**
- * Shared in-memory per-provider budget & status tracker for AI features.
- * Stops at ~90% of configured free-tier limits so we stay safely under quotas.
+ * Shared in-memory per-model budget & status tracker for AI features.
+ * Each model has ONE unified daily counter shared across commentary, Ask, and summaries.
+ * - Overall cap: 90% of rpmLimit / rpdLimit (10% safety margin).
+ * - Commentary cap: `commentaryDailyShare` (default 60%) of rpdLimit so at least 30%
+ *   of every model's daily budget stays reserved for Ask and innings summaries.
  * Never stores or exposes API keys.
  */
+export type BudgetCategory = 'commentary' | 'ask' | 'summary' | 'default';
+
 export interface ProviderBudgetConfig {
   id: string;
   provider: 'gemini' | 'groq';
   model: string;
   rpmLimit: number;
   rpdLimit: number;
-  reserveRatio?: number; // default 0.90 (stop at 90% of limit)
+  reserveRatio?: number; // default 0.90
+  commentaryDailyShare?: number; // default 0.60
 }
 
 export interface ProviderStatusSnapshot {
@@ -22,6 +28,8 @@ export interface ProviderStatusSnapshot {
   rpdUsed: number;
   rpdLimit: number;
   rpdCap: number;
+  rpdCommentaryCap: number;
+  commentaryUsedToday: number;
   disabledUntil: string | null;
   disabledReason: string | null;
   lastError: string | null;
@@ -34,6 +42,7 @@ interface BudgetState {
   minuteHits: number[];
   dayKey: string;
   dayCount: number;
+  commentaryDayCount: number;
   disabledUntil: number | null;
   disabledReason: string | null;
   lastError: string | null;
@@ -56,6 +65,7 @@ export class AiBudgetRegistry {
       minuteHits: [],
       dayKey: this.currentDayKey(this.now()),
       dayCount: 0,
+      commentaryDayCount: 0,
       disabledUntil: null,
       disabledReason: null,
       lastError: null,
@@ -75,10 +85,11 @@ export class AiBudgetRegistry {
     if (dk !== state.dayKey) {
       state.dayKey = dk;
       state.dayCount = 0;
+      state.commentaryDayCount = 0;
     }
   }
 
-  canConsume(id: string): boolean {
+  canConsume(id: string, category: BudgetCategory = 'default'): boolean {
     const state = this.states.get(id);
     if (!state) return false;
     const ts = this.now();
@@ -91,12 +102,31 @@ export class AiBudgetRegistry {
     const ratio = state.cfg.reserveRatio ?? 0.9;
     const rpmCap = Math.max(1, Math.floor(state.cfg.rpmLimit * ratio));
     const rpdCap = Math.max(1, Math.floor(state.cfg.rpdLimit * ratio));
-    return state.minuteHits.length < rpmCap && state.dayCount < rpdCap;
+    if (state.minuteHits.length >= rpmCap || state.dayCount >= rpdCap) {
+      return false;
+    }
+    if (category === 'commentary') {
+      const share = state.cfg.commentaryDailyShare ?? 0.6;
+      const commentaryCap = Math.max(1, Math.floor(state.cfg.rpdLimit * share));
+      if (state.commentaryDayCount >= commentaryCap) {
+        return false;
+      }
+    }
+    return true;
   }
 
-  /**
-   * Disables a provider (e.g., for 1 hour after HTTP 401/403) so it is not retried on every call.
-   */
+  consume(id: string, category: BudgetCategory = 'default'): void {
+    const state = this.states.get(id);
+    if (!state) return;
+    const ts = this.now();
+    this.refresh(state, ts);
+    state.minuteHits.push(ts);
+    state.dayCount += 1;
+    if (category === 'commentary') {
+      state.commentaryDayCount += 1;
+    }
+  }
+
   disableFor(id: string, durationMs: number, reason: string): void {
     const state = this.states.get(id);
     if (!state) return;
@@ -105,15 +135,6 @@ export class AiBudgetRegistry {
     state.disabledReason = reason.slice(0, 120);
     state.lastError = reason.slice(0, 160);
     state.lastErrorAt = new Date(ts).toISOString();
-  }
-
-  consume(id: string): void {
-    const state = this.states.get(id);
-    if (!state) return;
-    const ts = this.now();
-    this.refresh(state, ts);
-    state.minuteHits.push(ts);
-    state.dayCount += 1;
   }
 
   recordSuccess(id: string): void {
@@ -135,6 +156,7 @@ export class AiBudgetRegistry {
     for (const state of this.states.values()) {
       this.refresh(state, ts);
       const ratio = state.cfg.reserveRatio ?? 0.9;
+      const share = state.cfg.commentaryDailyShare ?? 0.6;
       out.push({
         id: state.cfg.id,
         provider: state.cfg.provider,
@@ -145,6 +167,8 @@ export class AiBudgetRegistry {
         rpdUsed: state.dayCount,
         rpdLimit: state.cfg.rpdLimit,
         rpdCap: Math.max(1, Math.floor(state.cfg.rpdLimit * ratio)),
+        rpdCommentaryCap: Math.max(1, Math.floor(state.cfg.rpdLimit * share)),
+        commentaryUsedToday: state.commentaryDayCount,
         disabledUntil:
           state.disabledUntil !== null && ts < state.disabledUntil
             ? new Date(state.disabledUntil).toISOString()
