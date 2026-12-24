@@ -30,8 +30,10 @@ const envSchema = z.object({
   GROQ_RPD_LIMIT: z.coerce.number().int().positive().default(100),
   COMMENTARY_PREFERRED_MODEL: z.string().default('gemma-4-31b-it'),
   COMMENTARY_FALLBACK_MODEL: z.string().default('gemini-3.1-flash-lite'),
+  COMMENTARY_GROQ_MODEL: z.string().default('qwen/qwen3.8-27b'),
   ASK_PLANNER_MODEL: z.string().default('gemini-3.1-flash-lite'),
   ASK_PLANNER_FALLBACK_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  ASK_PLANNER_GROQ_MODEL: z.string().default('qwen/qwen3.8-27b'),
   GEMMA_RPM_LIMIT: z.coerce.number().int().positive().default(30),
   GEMMA_RPD_LIMIT: z.coerce.number().int().positive().default(14400),
   ADMIN_EMAIL: z.string().optional().default(''),
@@ -61,8 +63,10 @@ export interface AppConfig {
   GROQ_RPD_LIMIT: number;
   COMMENTARY_PREFERRED_MODEL: string;
   COMMENTARY_FALLBACK_MODEL: string;
+  COMMENTARY_GROQ_MODEL: string;
   ASK_PLANNER_MODEL: string;
   ASK_PLANNER_FALLBACK_MODEL: string;
+  ASK_PLANNER_GROQ_MODEL: string;
   GEMMA_RPM_LIMIT: number;
   GEMMA_RPD_LIMIT: number;
   ADMIN_EMAIL: string;

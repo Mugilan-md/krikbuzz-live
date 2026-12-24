@@ -93,11 +93,26 @@ async function main(): Promise<void> {
     rpmLimit: config.GEMINI_RPM_LIMIT,
     rpdLimit: config.GEMINI_RPD_LIMIT,
   });
+  aiBudget.register({
+    id: `commentary:groq:${config.COMMENTARY_GROQ_MODEL}`,
+    provider: 'groq',
+    model: config.COMMENTARY_GROQ_MODEL,
+    rpmLimit: config.GROQ_RPM_LIMIT,
+    rpdLimit: config.GROQ_RPD_LIMIT,
+  });
+  aiBudget.register({
+    id: `planner:groq:${config.ASK_PLANNER_GROQ_MODEL}`,
+    provider: 'groq',
+    model: config.ASK_PLANNER_GROQ_MODEL,
+    rpmLimit: config.GROQ_RPM_LIMIT,
+    rpdLimit: config.GROQ_RPD_LIMIT,
+  });
 
   const commentaryUpgrader = new CommentaryUpgrader({
     preferred: config.GEMINI_API_KEY
       ? {
           id: `commentary:preferred:${config.COMMENTARY_PREFERRED_MODEL}`,
+          provider: 'gemini',
           model: config.COMMENTARY_PREFERRED_MODEL,
           apiKey: config.GEMINI_API_KEY,
         }
@@ -105,8 +120,17 @@ async function main(): Promise<void> {
     fallback: config.GEMINI_API_KEY
       ? {
           id: `commentary:fallback:${config.COMMENTARY_FALLBACK_MODEL}`,
+          provider: 'gemini',
           model: config.COMMENTARY_FALLBACK_MODEL,
           apiKey: config.GEMINI_API_KEY,
+        }
+      : null,
+    groqFallback: config.GROQ_API_KEY
+      ? {
+          id: `commentary:groq:${config.COMMENTARY_GROQ_MODEL}`,
+          provider: 'groq',
+          model: config.COMMENTARY_GROQ_MODEL,
+          apiKey: config.GROQ_API_KEY,
         }
       : null,
     budget: aiBudget,

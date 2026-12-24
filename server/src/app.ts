@@ -80,6 +80,20 @@ export function createApp(deps: AppDependencies): Express {
       rpmLimit: config.GEMINI_RPM_LIMIT,
       rpdLimit: config.GEMINI_RPD_LIMIT,
     });
+    aiBudget.register({
+      id: `commentary:groq:${config.COMMENTARY_GROQ_MODEL}`,
+      provider: 'groq',
+      model: config.COMMENTARY_GROQ_MODEL,
+      rpmLimit: config.GROQ_RPM_LIMIT,
+      rpdLimit: config.GROQ_RPD_LIMIT,
+    });
+    aiBudget.register({
+      id: `planner:groq:${config.ASK_PLANNER_GROQ_MODEL}`,
+      provider: 'groq',
+      model: config.ASK_PLANNER_GROQ_MODEL,
+      rpmLimit: config.GROQ_RPM_LIMIT,
+      rpdLimit: config.GROQ_RPD_LIMIT,
+    });
   }
 
   const askService =
@@ -88,6 +102,7 @@ export function createApp(deps: AppDependencies): Express {
       preferredPlanner: config.GEMINI_API_KEY
         ? {
             id: `planner:preferred:${config.ASK_PLANNER_MODEL}`,
+            provider: 'gemini',
             model: config.ASK_PLANNER_MODEL,
             apiKey: config.GEMINI_API_KEY,
           }
@@ -95,8 +110,17 @@ export function createApp(deps: AppDependencies): Express {
       fallbackPlanner: config.GEMINI_API_KEY
         ? {
             id: `planner:fallback:${config.ASK_PLANNER_FALLBACK_MODEL}`,
+            provider: 'gemini',
             model: config.ASK_PLANNER_FALLBACK_MODEL,
             apiKey: config.GEMINI_API_KEY,
+          }
+        : null,
+      groqPlanner: config.GROQ_API_KEY
+        ? {
+            id: `planner:groq:${config.ASK_PLANNER_GROQ_MODEL}`,
+            provider: 'groq',
+            model: config.ASK_PLANNER_GROQ_MODEL,
+            apiKey: config.GROQ_API_KEY,
           }
         : null,
       budget: aiBudget,
@@ -150,12 +174,14 @@ export function createApp(deps: AppDependencies): Express {
         commentary: [
           config.COMMENTARY_PREFERRED_MODEL,
           config.COMMENTARY_FALLBACK_MODEL,
+          `groq:${config.COMMENTARY_GROQ_MODEL}`,
           'template',
         ],
         planner: [
           'rule-router',
           config.ASK_PLANNER_MODEL,
           config.ASK_PLANNER_FALLBACK_MODEL,
+          `groq:${config.ASK_PLANNER_GROQ_MODEL}`,
           'refusal',
         ],
         moderation: [

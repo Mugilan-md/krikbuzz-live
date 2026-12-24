@@ -22,6 +22,8 @@ export interface ProviderStatusSnapshot {
   rpdUsed: number;
   rpdLimit: number;
   rpdCap: number;
+  disabledUntil: string | null;
+  disabledReason: string | null;
   lastError: string | null;
   lastErrorAt: string | null;
   lastSuccessAt: string | null;
@@ -32,6 +34,8 @@ interface BudgetState {
   minuteHits: number[];
   dayKey: string;
   dayCount: number;
+  disabledUntil: number | null;
+  disabledReason: string | null;
   lastError: string | null;
   lastErrorAt: string | null;
   lastSuccessAt: string | null;
@@ -52,6 +56,8 @@ export class AiBudgetRegistry {
       minuteHits: [],
       dayKey: this.currentDayKey(this.now()),
       dayCount: 0,
+      disabledUntil: null,
+      disabledReason: null,
       lastError: null,
       lastErrorAt: null,
       lastSuccessAt: null,
@@ -76,11 +82,29 @@ export class AiBudgetRegistry {
     const state = this.states.get(id);
     if (!state) return false;
     const ts = this.now();
+    if (state.disabledUntil !== null) {
+      if (ts < state.disabledUntil) return false;
+      state.disabledUntil = null;
+      state.disabledReason = null;
+    }
     this.refresh(state, ts);
     const ratio = state.cfg.reserveRatio ?? 0.9;
     const rpmCap = Math.max(1, Math.floor(state.cfg.rpmLimit * ratio));
     const rpdCap = Math.max(1, Math.floor(state.cfg.rpdLimit * ratio));
     return state.minuteHits.length < rpmCap && state.dayCount < rpdCap;
+  }
+
+  /**
+   * Disables a provider (e.g., for 1 hour after HTTP 401/403) so it is not retried on every call.
+   */
+  disableFor(id: string, durationMs: number, reason: string): void {
+    const state = this.states.get(id);
+    if (!state) return;
+    const ts = this.now();
+    state.disabledUntil = ts + durationMs;
+    state.disabledReason = reason.slice(0, 120);
+    state.lastError = reason.slice(0, 160);
+    state.lastErrorAt = new Date(ts).toISOString();
   }
 
   consume(id: string): void {
@@ -121,6 +145,14 @@ export class AiBudgetRegistry {
         rpdUsed: state.dayCount,
         rpdLimit: state.cfg.rpdLimit,
         rpdCap: Math.max(1, Math.floor(state.cfg.rpdLimit * ratio)),
+        disabledUntil:
+          state.disabledUntil !== null && ts < state.disabledUntil
+            ? new Date(state.disabledUntil).toISOString()
+            : null,
+        disabledReason:
+          state.disabledUntil !== null && ts < state.disabledUntil
+            ? state.disabledReason
+            : null,
         lastError: state.lastError,
         lastErrorAt: state.lastErrorAt,
         lastSuccessAt: state.lastSuccessAt,

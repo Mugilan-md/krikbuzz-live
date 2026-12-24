@@ -223,4 +223,123 @@ describe('Ask router, refusals, injection & budget guard', () => {
     // 10th call stopped at 90% cap (9/10)
     expect(budget.canConsume('p1')).toBe(false);
   });
+
+  it('disables Gemini for 1 hour on HTTP 401, falls back to Groq, and skips Gemini on next call', async () => {
+    let now = 1_000_000;
+    const budget = new AiBudgetRegistry(() => now);
+    budget.register({ id: 'gem', provider: 'gemini', model: 'gemini-3.1-flash-lite', rpmLimit: 15, rpdLimit: 500 });
+    budget.register({ id: 'groq', provider: 'groq', model: 'qwen/qwen3.8-27b', rpmLimit: 30, rpdLimit: 100 });
+
+    const calls: string[] = [];
+    const mockFetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        calls.push('gemini');
+        return new Response('unauthorized', { status: 401 });
+      }
+      calls.push('groq');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify([
+                  { seq: 6, text: 'Aarav Rao takes 1 run off Mohit Kapoor.' },
+                ]),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const upgrader = new CommentaryUpgrader({
+      preferred: { id: 'gem', provider: 'gemini', model: 'gemini-3.1-flash-lite', apiKey: 'bad-key' },
+      fallback: null,
+      groqFallback: { id: 'groq', provider: 'groq', model: 'qwen/qwen3.8-27b', apiKey: 'good-groq' },
+      budget,
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+
+    const mockPool = {
+      query: async (sql: string) => {
+        if (sql.includes('SELECT seq')) {
+          return {
+            rows: [
+              {
+                seq: 6,
+                over: 1,
+                ball_in_over: 6,
+                runs_bat: 1,
+                extras: 0,
+                extra_type: null,
+                wicket: false,
+                wicket_type: null,
+                batter: 'Aarav Rao',
+                non_striker: 'Dev Malhotra',
+                bowler: 'Mohit Kapoor',
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+    } as unknown as DbPool;
+
+    const broadcasted: Record<string, unknown>[] = [];
+    const count1 = await upgrader.upgradeOver(mockPool, 'demo', 1, 1, true, (_m, p) => broadcasted.push(p));
+    expect(count1).toBe(1);
+    expect(calls).toEqual(['gemini', 'groq']);
+    expect(broadcasted[0]).toMatchObject({ type: 'commentary', seq: 6, source: 'ai' });
+
+    // Gemini must now be disabled for 1 hour in status snapshots
+    const gemSnap = budget.getSnapshots().find((s) => s.id === 'gem');
+    expect(gemSnap?.disabledUntil).not.toBeNull();
+    expect(gemSnap?.disabledReason).toContain('401');
+
+    // Second call skips Gemini completely and goes straight to Groq
+    calls.length = 0;
+    const count2 = await upgrader.upgradeOver(mockPool, 'demo', 1, 1, true, () => {});
+    expect(count2).toBe(1);
+    expect(calls).toEqual(['groq']);
+  });
+
+  it('keeps template commentary (returns 0, does not throw) when both Gemini and Groq fail', async () => {
+    const budget = new AiBudgetRegistry(() => 2_000_000);
+    budget.register({ id: 'gem', provider: 'gemini', model: 'gemini-3.1-flash-lite', rpmLimit: 15, rpdLimit: 500 });
+    budget.register({ id: 'groq', provider: 'groq', model: 'qwen/qwen3.8-27b', rpmLimit: 30, rpdLimit: 100 });
+
+    const mockFetch = async () => new Response('fail', { status: 429 });
+    const upgrader = new CommentaryUpgrader({
+      preferred: { id: 'gem', provider: 'gemini', model: 'gemini-3.1-flash-lite', apiKey: 'k1' },
+      fallback: null,
+      groqFallback: { id: 'groq', provider: 'groq', model: 'qwen/qwen3.8-27b', apiKey: 'k2' },
+      budget,
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+
+    const mockPool = {
+      query: async () => ({
+        rows: [
+          {
+            seq: 6,
+            over: 1,
+            ball_in_over: 6,
+            runs_bat: 1,
+            extras: 0,
+            extra_type: null,
+            wicket: false,
+            wicket_type: null,
+            batter: 'Aarav Rao',
+            non_striker: 'Dev Malhotra',
+            bowler: 'Mohit Kapoor',
+          },
+        ],
+      }),
+    } as unknown as DbPool;
+
+    const count = await upgrader.upgradeOver(mockPool, 'demo', 1, 1, true, () => {});
+    expect(count).toBe(0);
+  });
 });

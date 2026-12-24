@@ -97,6 +97,7 @@ export function buildTemplateCommentary(
 
 export interface CommentaryModelConfig {
   id: string;
+  provider?: 'gemini' | 'groq';
   model: string;
   apiKey: string;
 }
@@ -104,10 +105,13 @@ export interface CommentaryModelConfig {
 export interface CommentaryUpgraderOptions {
   preferred: CommentaryModelConfig | null;
   fallback: CommentaryModelConfig | null;
+  groqFallback?: CommentaryModelConfig | null;
   budget: AiBudgetRegistry;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 }
+
+const AUTH_DISABLE_MS = 60 * 60 * 1000; // 1 hour
 
 /**
  * Generates an upgraded JSON array of [{seq, text}] commentary lines for a completed over.
@@ -133,9 +137,11 @@ export class CommentaryUpgrader {
   ): Promise<number> {
     if (!hasConnectedClients) return 0;
 
-    const chain = [this.options.preferred, this.options.fallback].filter(
-      (c): c is CommentaryModelConfig => c !== null && Boolean(c.apiKey)
-    );
+    const chain = [
+      this.options.preferred,
+      this.options.fallback,
+      this.options.groqFallback ?? null,
+    ].filter((c): c is CommentaryModelConfig => c !== null && Boolean(c.apiKey));
     if (chain.length === 0) return 0;
 
     // Fetch just this over's balls (<= ~10 rows)
@@ -181,7 +187,10 @@ export class CommentaryUpgrader {
       if (!this.options.budget.canConsume(cfg.id)) continue;
 
       this.options.budget.consume(cfg.id);
-      const lines = await this.callGemini(cfg, compactData);
+      const lines =
+        cfg.provider === 'groq'
+          ? await this.callGroq(cfg, compactData)
+          : await this.callGemini(cfg, compactData);
       if (!lines) continue;
 
       let upgradedCount = 0;
@@ -267,7 +276,15 @@ export class CommentaryUpgrader {
       });
 
       if (!res.ok) {
-        this.options.budget.recordError(cfg.id, `HTTP ${res.status}`);
+        if (res.status === 401 || res.status === 403) {
+          this.options.budget.disableFor(cfg.id, AUTH_DISABLE_MS, `HTTP ${res.status} (auth rejected)`);
+          logger.warn(
+            { provider: 'gemini', model: cfg.model, status: res.status },
+            'Disabling Gemini commentary provider for 1 hour after auth failure'
+          );
+        } else {
+          this.options.budget.recordError(cfg.id, `HTTP ${res.status}`);
+        }
         return null;
       }
 
@@ -277,6 +294,82 @@ export class CommentaryUpgrader {
       const raw = (data.candidates?.[0]?.content?.parts ?? [])
         .map((p) => (typeof p.text === 'string' ? p.text : ''))
         .join('')
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) {
+        this.options.budget.recordError(cfg.id, 'Non-array JSON');
+        return null;
+      }
+
+      return parsed.filter(
+        (x): x is { seq: number; text: string } =>
+          typeof x === 'object' &&
+          x !== null &&
+          typeof (x as { seq?: unknown }).seq === 'number' &&
+          typeof (x as { text?: unknown }).text === 'string'
+      );
+    } catch (err) {
+      this.options.budget.recordError(
+        cfg.id,
+        err instanceof Error ? err.message : String(err)
+      );
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async callGroq(
+    cfg: CommentaryModelConfig,
+    balls: unknown[]
+  ): Promise<Array<{ seq: number; text: string }> | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    try {
+      const prompt = [
+        'Rewrite one lively, grounded cricket commentary line per ball (max 25 words each).',
+        'Use ONLY names and numbers present in that ball object. Never invent stats, teams, or player history.',
+        'Return ONLY a JSON array: [{"seq":number,"text":string}]',
+        JSON.stringify(balls),
+      ].join('\n');
+
+      const res = await this.fetchFn('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${cfg.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: cfg.model,
+          temperature: 0.4,
+          max_tokens: 768,
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      });
+
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          this.options.budget.disableFor(cfg.id, AUTH_DISABLE_MS, `HTTP ${res.status} (auth rejected)`);
+          logger.warn(
+            { provider: 'groq', model: cfg.model, status: res.status },
+            'Disabling Groq commentary provider for 1 hour after auth failure'
+          );
+        } else {
+          this.options.budget.recordError(cfg.id, `HTTP ${res.status}`);
+        }
+        return null;
+      }
+
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const raw = (data.choices?.[0]?.message?.content ?? '')
         .replace(/^```json\s*/i, '')
         .replace(/^```\s*/i, '')
         .replace(/\s*```$/i, '')

@@ -7,6 +7,7 @@ import { createPool, type DbPool } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 import { loadConfig } from './config.js';
 import { ModerationService } from './moderation/llm.js';
+import { InMemoryRateLimiterStore } from './services/rateLimitStore.js';
 import { WsHub } from './ws/hub.js';
 import { createApp } from './app.js';
 
@@ -59,12 +60,15 @@ describe.skipIf(!canRun)('Phase 5 chat, rate limit & moderation integration test
 
     const moderation = new ModerationService({ primary: null, fallback: null });
     modSpy = vi.spyOn(moderation, 'moderate');
+    // Fixed clock inside this test prevents remote-DB latency from sliding the 10s window mid-assertion
+    const chatRateLimiter = new InMemoryRateLimiterStore(5, 10_000, () => 1_700_000_000_000);
 
     const app = createApp({
       pool,
       config,
       simulators: new Map(),
       moderation,
+      chatRateLimiter,
       broadcastEvent: (matchId, payload) => wsHub.broadcastEvent(matchId, payload),
     });
 
