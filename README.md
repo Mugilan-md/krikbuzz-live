@@ -112,6 +112,28 @@ flowchart LR
 - `GET /api/matches/:id/state` → scoreboard + `nextOver` + `lastSeq`
 - `POST /api/matches/:id/simulate` (admin only) `{ action: "step" | "start" | "pause" }`
 
+## Contract Check
+
+Run the automated contract check against any environment:
+
+```bash
+# Read-only mode (safe on live URL; creates no users or data):
+npx --workspace=server tsx ../scripts/contract-check.ts --base-url https://krikbuzz-live-w5ba.onrender.com --read-only
+
+# Full mode (local or dev ONLY — tests auth, predictions, chat 422/429, ask, simulate):
+npx --workspace=server tsx ../scripts/contract-check.ts --base-url http://127.0.0.1:3000
+```
+
+Exits with code `0` when all checks pass and non-zero on any failure.
+
+## Retention & Operations (Phase 7A)
+
+- Background retention runs in small batches (≤500 rows) every 3 minutes, never on the ball hot path, and never resets `matches.last_seq` or reuses `seq`:
+  - `DEMO_BALL_RETENTION` (default `4000`): skips balls whose over still has unscored predictions unless older than 1 hour.
+  - `CHAT_RETENTION` (default `2000`) and `SUMMARY_RETENTION` (default `200`).
+- When `?since=` is older than the oldest retained ball, REST `/balls` returns `truncated: true` and `oldestSeq`, and WS `hello` includes the same fields.
+- Request logging is slimmed to request ID, method, sanitized path (no sensitive query values), status code, response time, and WS connect/disconnect events. Headers, cookies, `Authorization`, bodies, and client IPs are never logged, and `GET /api/health` + static assets are skipped.
+
 ## What Breaks First at 100,000 Fans (Draft)
 
 _To be expanded in Phase 7 with benchmark numbers from Phase 2 load tests._
