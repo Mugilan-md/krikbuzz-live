@@ -30,6 +30,7 @@ export class MatchSimulator {
   private cursor: SimulatorCursor | null = null;
   private scoreboard: ScoreboardState | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private keepWarmTimer: ReturnType<typeof setInterval> | null = null;
   private nextTickAt = 0;
   private running = false;
   private inFlightPromise: Promise<BallEventPayload> | null = null;
@@ -93,10 +94,29 @@ export class MatchSimulator {
     this.running = true;
     this.nextTickAt = this.now() + this.intervalMs;
     this.scheduleAt(this.intervalMs);
+    this.startKeepWarm();
     logger.info(
       { matchId: this.options.matchId, intervalMs: this.intervalMs },
       'Simulator started (fixed-rate drift-compensated loop)'
     );
+  }
+
+  /**
+   * Sends a lightweight SELECT 1 every 20s so the simulator's DB connection
+   * stays warm (shorter than pool idleTimeoutMillis of 60s).
+   */
+  private startKeepWarm(): void {
+    if (this.keepWarmTimer) return;
+    this.keepWarmTimer = setInterval(() => {
+      if (!this.running || this.inFlightPromise) return;
+      void this.pool.query('SELECT 1').catch((err) => {
+        logger.debug(
+          { matchId: this.options.matchId, error: sanitizeDbErrorMessage(err) },
+          'Keep-warm ping failed'
+        );
+      });
+    }, 20_000);
+    this.keepWarmTimer.unref?.();
   }
 
   private scheduleAt(delayMs: number): void {
@@ -126,6 +146,10 @@ export class MatchSimulator {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.keepWarmTimer) {
+      clearInterval(this.keepWarmTimer);
+      this.keepWarmTimer = null;
     }
     logger.info({ matchId: this.options.matchId }, 'Simulator paused');
   }
@@ -178,6 +202,7 @@ export class MatchSimulator {
   }
 
   private async executeStep(): Promise<BallEventPayload> {
+    const tickStart = performance.now();
     if (!this.cursor) {
       await this.initFromDb();
     }
@@ -191,12 +216,14 @@ export class MatchSimulator {
     // seq allocation + ball insert happen atomically in one SQL statement (CTE).
     // Scoreboard is updated incrementally in O(1) using previousScoreboard.
     // On failure, neither cursor nor scoreboard is mutated so no ball/seq is skipped.
+    const dbStart = performance.now();
     const { event, scoreboard } = await insertBallWithSeq(
       this.pool,
       this.options.matchId,
       delivery,
       this.scoreboard
     );
+    const dbMs = Number((performance.now() - dbStart).toFixed(1));
 
     this.cursor = nextCursor;
     this.scoreboard = scoreboard;
@@ -214,6 +241,19 @@ export class MatchSimulator {
       } catch (err) {
         logger.error({ err }, 'Simulator ball listener failed');
       }
+    }
+
+    const totalMs = Number((performance.now() - tickStart).toFixed(1));
+    if (totalMs > 1200) {
+      logger.warn(
+        { matchId: this.options.matchId, seq: event.seq, dbMs, totalMs },
+        'Slow simulator tick'
+      );
+    } else {
+      logger.debug(
+        { matchId: this.options.matchId, seq: event.seq, dbMs, totalMs },
+        'Simulator tick timing'
+      );
     }
 
     return broadcastEvent;

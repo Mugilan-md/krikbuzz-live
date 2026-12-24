@@ -96,7 +96,7 @@ export function createPool(databaseUrl: string): DbPool {
     connectionString: databaseUrl,
     max: 10,
     keepAlive: true,
-    idleTimeoutMillis: 30_000,
+    idleTimeoutMillis: 60_000,
     connectionTimeoutMillis: 15_000,
   });
   attachPoolErrorHandler(pool);
