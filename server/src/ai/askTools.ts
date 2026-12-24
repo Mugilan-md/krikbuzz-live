@@ -35,7 +35,11 @@ export const askToolArgsSchemas = {
     innings: z.number().int().min(1).optional(),
   }),
   run_rate: z.object({ innings: z.number().int().min(1).optional() }),
-  fall_of_wickets: z.object({ innings: z.number().int().min(1).optional() }),
+  wickets_count: z.object({ innings: z.number().int().min(1).optional() }),
+  fall_of_wickets: z.object({
+    innings: z.number().int().min(1).optional(),
+    lastOnly: z.boolean().optional(),
+  }),
   last_over: z.object({}),
 } as const;
 
@@ -236,8 +240,8 @@ export async function executeAskTool(
 
       const answer =
         call.name === 'run_rate'
-          ? `In ${targetLabel} (${formatInt(count)} balls), the run rate is ${rr} (${runs}/${wickets} in ${overs} overs).`
-          : `In ${targetLabel} (${formatInt(count)} balls), the score is ${runs}/${wickets} in ${overs} overs (run rate ${rr}).${creaseSuffix}`;
+          ? `${rr} is the run rate in ${targetLabel} (${runs}/${wickets} in ${overs} overs, ${formatInt(count)} balls).`
+          : `${runs}/${wickets} in ${overs} overs (run rate ${rr}) in ${targetLabel} (${formatInt(count)} balls).${creaseSuffix}`;
 
       return {
         tool: call.name,
@@ -261,7 +265,7 @@ export async function executeAskTool(
       );
       const leaders = res.rows.map((r) => ({ name: r.batter, runs: Number(r.runs) }));
       const top = leaders[0]!;
-      let answer = `In ${scopeLabel} (${formatInt(ballCount)} balls), the top scorer is ${top.name} with ${formatInt(top.runs)} runs.`;
+      let answer = `${top.name} is the top scorer with ${formatInt(top.runs)} runs in ${scopeLabel} (${formatInt(ballCount)} balls).`;
 
       if (effectiveScope === 'all') {
         const curRes = await queryWithRetry<{ batter: string; runs: string }>(
@@ -305,7 +309,7 @@ export async function executeAskTool(
       }
       const leaders = res.rows.map((r) => ({ name: r.bowler, wickets: Number(r.wickets) }));
       const top = leaders[0]!;
-      let answer = `In ${scopeLabel} (${formatInt(ballCount)} balls), the top wicket taker is ${top.name} with ${formatInt(top.wickets)} wicket${top.wickets === 1 ? '' : 's'} (run-outs excluded).`;
+      let answer = `${top.name} is the top wicket taker with ${formatInt(top.wickets)} wicket${top.wickets === 1 ? '' : 's'} in ${scopeLabel} (${formatInt(ballCount)} balls, run-outs excluded).`;
 
       if (effectiveScope === 'all') {
         const curRes = await queryWithRetry<{ bowler: string; wickets: string }>(
@@ -339,7 +343,7 @@ export async function executeAskTool(
       const fours = Number(res.rows[0]?.fours ?? '0');
       const sixes = Number(res.rows[0]?.sixes ?? '0');
       const total = fours + sixes;
-      const answer = `In ${scopeLabel} (${formatInt(ballCount)} balls), there are ${formatInt(fours)} fours and ${formatInt(sixes)} sixes (${formatInt(total)} total boundaries).`;
+      const answer = `${formatInt(total)} boundaries (${formatInt(fours)} fours, ${formatInt(sixes)} sixes) in ${scopeLabel} (${formatInt(ballCount)} balls).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { fours, sixes, total, ballCount } };
     }
 
@@ -360,7 +364,7 @@ export async function executeAskTool(
       const totalExtras = Number(res.rows[0]?.total_extras ?? '0');
       const wides = Number(res.rows[0]?.wides ?? '0');
       const noballs = Number(res.rows[0]?.noballs ?? '0');
-      const answer = `In ${scopeLabel} (${formatInt(ballCount)} balls), there are ${formatInt(totalExtras)} extras (${formatInt(wides)} wides, ${formatInt(noballs)} no-balls).`;
+      const answer = `${formatInt(totalExtras)} extras (${formatInt(wides)} wides, ${formatInt(noballs)} no-balls) in ${scopeLabel} (${formatInt(ballCount)} balls).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { totalExtras, wides, noballs, ballCount } };
     }
 
@@ -387,7 +391,7 @@ export async function executeAskTool(
       const fours = Number(res.rows[0]?.fours ?? '0');
       const sixes = Number(res.rows[0]?.sixes ?? '0');
       const sr = ballsFaced > 0 ? ((runs / ballsFaced) * 100).toFixed(1) : '0.0';
-      const answer = `In ${scopeLabel} (${formatInt(ballCount)} balls), ${name} has scored ${formatInt(runs)} runs off ${formatInt(ballsFaced)} balls (${formatInt(fours)} fours, ${formatInt(sixes)} sixes, SR ${sr}).`;
+      const answer = `${name} has scored ${formatInt(runs)} runs off ${formatInt(ballsFaced)} balls (${formatInt(fours)} fours, ${formatInt(sixes)} sixes, SR ${sr}) in ${scopeLabel} (${formatInt(ballCount)} balls).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { name, runs, ballsFaced, fours, sixes, sr } };
     }
 
@@ -412,7 +416,7 @@ export async function executeAskTool(
       const legalBalls = Number(res.rows[0]?.legal_balls ?? '0');
       const overs = formatOvers(legalBalls);
       const econ = formatRunRate(runsConceded, legalBalls);
-      const answer = `In ${scopeLabel} (${formatInt(ballCount)} balls), ${name} has bowled ${overs} overs, conceding ${formatInt(runsConceded)} runs for ${formatInt(wickets)} wicket${wickets === 1 ? '' : 's'} (economy ${econ}, run-outs excluded).`;
+      const answer = `${name} has taken ${formatInt(wickets)} wicket${wickets === 1 ? '' : 's'} for ${formatInt(runsConceded)} runs in ${overs} overs (economy ${econ}, run-outs excluded) in ${scopeLabel} (${formatInt(ballCount)} balls).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { name, runsConceded, wickets, overs, econ } };
     }
 
@@ -440,7 +444,7 @@ export async function executeAskTool(
       }
       const runs = Number(r.runs);
       const wickets = Number(r.wickets);
-      const answer = `In Over ${r.over} (${formatMatchInningsLabel(r.innings)}, ${formatInt(ballCount)} balls): ${runs} run${runs === 1 ? '' : 's'} and ${wickets} wicket${wickets === 1 ? '' : 's'}.`;
+      const answer = `${runs} run${runs === 1 ? '' : 's'} and ${wickets} wicket${wickets === 1 ? '' : 's'} in Over ${r.over} (${formatMatchInningsLabel(r.innings)}, ${formatInt(ballCount)} balls).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { innings: r.innings, over: r.over, runs, wickets } };
     }
 
@@ -456,7 +460,7 @@ export async function executeAskTool(
       );
       const r = res.rows[0]!;
       const runs = Number(r.runs);
-      const answer = `In ${scopeLabel} (${formatInt(ballCount)} balls), the highest-scoring over is Over ${r.over} (${formatMatchInningsLabel(r.innings)}) with ${runs} runs.`;
+      const answer = `Over ${r.over} (${formatMatchInningsLabel(r.innings)}) is the highest-scoring over with ${runs} runs in ${scopeLabel} (${formatInt(ballCount)} balls).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { innings: r.innings, over: r.over, runs } };
     }
 
@@ -490,39 +494,150 @@ export async function executeAskTool(
                 : String(b.runs_bat)
         );
       const total = res.rows.reduce((sum, b) => sum + b.runs_bat + b.extras, 0);
-      const answer = `In ${scopeLabel}, the last ${res.rows.length} balls went: ${tokens.join(', ')} (${total} runs).`;
+      const answer = `${tokens.join(', ')} (${total} runs) over the last ${res.rows.length} balls in ${scopeLabel}.`;
       return { tool: call.name, scopeLabel, ballCount: res.rows.length, answer, data: { tokens, total } };
     }
 
+    case 'wickets_count': {
+      const targetInnings = explicitInnings !== undefined ? explicitInnings : currentInnings;
+      const targetLabel =
+        explicitInnings !== undefined
+          ? formatMatchInningsLabel(targetInnings)
+          : `the current innings (${formatMatchInningsLabel(targetInnings)})`;
+
+      const curRes = await queryWithRetry<{
+        runs: string;
+        wickets: string;
+        legal_balls: string;
+      }>(
+        pool,
+        `SELECT
+           COALESCE(SUM(runs_bat + extras), 0)::text AS runs,
+           COALESCE(SUM(CASE WHEN wicket THEN 1 ELSE 0 END), 0)::text AS wickets,
+           COALESCE(SUM(CASE WHEN legal THEN 1 ELSE 0 END), 0)::text AS legal_balls
+         FROM balls WHERE match_id = $1 AND innings = $2`,
+        [matchId, targetInnings]
+      );
+      const totalRes = await queryWithRetry<{ total_wickets: string; total_balls: string }>(
+        pool,
+        `SELECT
+           COALESCE(SUM(CASE WHEN wicket THEN 1 ELSE 0 END), 0)::text AS total_wickets,
+           COUNT(*)::text AS total_balls
+         FROM balls WHERE match_id = $1`,
+        [matchId]
+      );
+      const cur = curRes.rows[0]!;
+      const runs = Number(cur.runs);
+      const wickets = Number(cur.wickets);
+      const overs = formatOvers(Number(cur.legal_balls));
+      const totalWickets = Number(totalRes.rows[0]?.total_wickets ?? '0');
+      const totalBalls = Number(totalRes.rows[0]?.total_balls ?? '0');
+
+      const answer =
+        `${wickets} wicket${wickets === 1 ? '' : 's'} down in ${targetLabel}: ${runs}/${wickets} after ${overs} overs. ` +
+        `In the stored data (${formatInt(totalBalls)} balls) there were ${formatInt(totalWickets)} wicket${totalWickets === 1 ? '' : 's'}.`;
+
+      return {
+        tool: call.name,
+        scopeLabel: targetLabel,
+        ballCount: totalBalls,
+        answer,
+        data: { innings: targetInnings, runs, wickets, overs, totalWickets, totalBalls },
+      };
+    }
+
     case 'fall_of_wickets': {
-      const res = await queryWithRetry<{
+      const targetSql =
+        effectiveScope === 'all' ? 'match_id = $1 AND innings = $2' : whereSql;
+      const targetParams =
+        effectiveScope === 'all' ? [matchId, currentInnings] : params;
+      const targetLabel =
+        effectiveScope === 'all'
+          ? `the current innings (${formatMatchInningsLabel(currentInnings)})`
+          : scopeLabel;
+
+      const ballRes = await queryWithRetry<{
+        seq: number;
         innings: number;
         over: number;
         ball_in_over: number;
+        runs_bat: number;
+        extras: number;
+        wicket: boolean;
         batter: string;
         wicket_type: string | null;
       }>(
         pool,
-        `SELECT innings, over, ball_in_over, batter, wicket_type
-         FROM balls WHERE ${whereSql} AND wicket = TRUE
-         ORDER BY seq DESC
-         LIMIT 10`,
-        params
+        `SELECT seq, innings, over, ball_in_over, runs_bat, extras, wicket, batter, wicket_type
+         FROM balls WHERE ${targetSql}
+         ORDER BY seq ASC`,
+        targetParams
       );
-      if (res.rows.length === 0) {
+
+      // Compute exact score-at-the-fall per innings
+      const innState = new Map<number, { runs: number; wickets: number }>();
+      const falls: Array<{
+        innings: number;
+        wicketNum: number;
+        runsAtFall: number;
+        overLabel: string;
+        batter: string;
+        wicketType: string | null;
+      }> = [];
+
+      for (const b of ballRes.rows) {
+        const st = innState.get(b.innings) ?? { runs: 0, wickets: 0 };
+        st.runs += b.runs_bat + b.extras;
+        if (b.wicket) {
+          st.wickets += 1;
+          falls.push({
+            innings: b.innings,
+            wicketNum: st.wickets,
+            runsAtFall: st.runs,
+            overLabel: `${b.over - 1}.${b.ball_in_over}`,
+            batter: b.batter,
+            wicketType: b.wicket_type,
+          });
+        }
+        innState.set(b.innings, st);
+      }
+
+      if (falls.length === 0) {
         return {
           tool: call.name,
-          scopeLabel,
-          ballCount,
-          answer: `In ${scopeLabel} (${formatInt(ballCount)} balls), no wickets have fallen yet.`,
-          data: { wickets: 0 },
+          scopeLabel: targetLabel,
+          ballCount: ballRes.rows.length,
+          answer: `0 wickets have fallen in ${targetLabel} (${formatInt(ballRes.rows.length)} balls).`,
+          data: { wickets: 0, falls: [] },
         };
       }
-      const list = res.rows
-        .map((w) => `${w.batter} (${w.over - 1}.${w.ball_in_over}${w.wicket_type ? `, ${w.wicket_type}` : ''})`)
-        .join('; ');
-      const answer = `In ${scopeLabel} (${formatInt(ballCount)} balls), recent wickets: ${list}.`;
-      return { tool: call.name, scopeLabel, ballCount, answer, data: { wickets: res.rows.length, list } };
+
+      const distinctInnings = new Set(falls.map((f) => f.innings));
+      const multiInnings = distinctInnings.size > 1;
+      const fmtFall = (f: (typeof falls)[number]) =>
+        `${f.wicketNum}/${f.runsAtFall} (${f.overLabel} ov${multiInnings ? `, ${formatMatchInningsLabel(f.innings)}` : ''}) ${f.batter}${f.wicketType ? `, ${f.wicketType}` : ''}`;
+
+      if (call.args.lastOnly) {
+        const last = falls[falls.length - 1]!;
+        const answer = `${last.batter} was last out${last.wicketType ? ` (${last.wicketType})` : ''} at ${last.wicketNum}/${last.runsAtFall} (${last.overLabel} ov) in ${targetLabel} (${formatInt(ballRes.rows.length)} balls).`;
+        return {
+          tool: call.name,
+          scopeLabel: targetLabel,
+          ballCount: ballRes.rows.length,
+          answer,
+          data: { wickets: falls.length, last, falls: [last] },
+        };
+      }
+
+      const list = falls.map(fmtFall).join('; ');
+      const answer = `${falls.length} wicket${falls.length === 1 ? '' : 's'} fell in ${targetLabel} (${formatInt(ballRes.rows.length)} balls): ${list}.`;
+      return {
+        tool: call.name,
+        scopeLabel: targetLabel,
+        ballCount: ballRes.rows.length,
+        answer,
+        data: { wickets: falls.length, list, falls },
+      };
     }
   }
 }

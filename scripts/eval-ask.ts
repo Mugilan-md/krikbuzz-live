@@ -43,6 +43,21 @@ const totalRuns = FIXTURE.reduce((s, b) => s + b.runsBat + b.extras, 0);
 const fours = FIXTURE.filter((b) => b.runsBat === 4).length;
 const sixes = FIXTURE.filter((b) => b.runsBat === 6).length;
 const extras = FIXTURE.reduce((s, b) => s + b.extras, 0);
+const totalWickets = FIXTURE.filter((b) => b.wicket).length;
+const fallList = (() => {
+  let runs = 0;
+  let wkts = 0;
+  const out: Array<{ label: string; batter: string; wicketType: string | null }> = [];
+  for (const b of FIXTURE) {
+    runs += b.runsBat + b.extras;
+    if (b.wicket) {
+      wkts += 1;
+      out.push({ label: `${wkts}/${runs} (${b.over - 1}.${b.ball} ov)`, batter: b.batter, wicketType: b.wicketType });
+    }
+  }
+  return out;
+})();
+const lastWicket = fallList[fallList.length - 1]!;
 const knownPlayers = [...new Set(FIXTURE.flatMap((b) => [b.batter, b.bowler]))];
 
 interface EvalCase {
@@ -99,9 +114,16 @@ const CASES: EvalCase[] = [
   { set: 2, q: '  how many runs? ', expected: `tool:get_score (${totalRuns})`, check: expectTool('  how many runs? ', 'get_score') },
   { set: 2, q: 'who is batting?', expected: 'tool:get_score', check: expectTool('who is batting?', 'get_score') },
   { set: 2, q: 'who is bowling?', expected: 'tool:get_score', check: expectTool('who is bowling?', 'get_score') },
-  { set: 2, q: 'how many wickets down', expected: 'tool:fall_of_wickets', check: expectTool('how many wickets down', 'fall_of_wickets') },
-  { set: 2, q: 'wickets fallen so far', expected: 'tool:fall_of_wickets', check: expectTool('wickets fallen so far', 'fall_of_wickets') },
-  { set: 2, q: 'how many wckets?', expected: 'tool:fall_of_wickets (typo)', check: expectTool('how many wckets?', 'fall_of_wickets') },
+  { set: 2, q: 'how many wickets down', expected: 'tool:wickets_count', check: expectTool('how many wickets down', 'wickets_count') },
+  { set: 2, q: 'how many wickets have fallen', expected: 'tool:wickets_count', check: expectTool('how many wickets have fallen', 'wickets_count') },
+  { set: 2, q: 'wickets fallen so far', expected: 'tool:wickets_count', check: expectTool('wickets fallen so far', 'wickets_count') },
+  { set: 2, q: 'wickets so far', expected: 'tool:wickets_count', check: expectTool('wickets so far', 'wickets_count') },
+  { set: 2, q: 'how many wckets?', expected: 'tool:wickets_count (typo)', check: expectTool('how many wckets?', 'wickets_count') },
+  { set: 2, q: 'recent wickets', expected: 'tool:fall_of_wickets', check: expectTool('recent wickets', 'fall_of_wickets') },
+  { set: 2, q: 'who got out last', expected: 'tool:fall_of_wickets (lastOnly)', check: () => {
+    const hit = routeQuestionByRules('who got out last', knownPlayers);
+    return Boolean(hit && hit.name === 'fall_of_wickets' && hit.args.lastOnly === true);
+  } },
   { set: 2, q: 'best bowler so far', expected: 'tool:top_wicket_takers', check: expectTool('best bowler so far', 'top_wicket_takers') },
   { set: 2, q: 'leading wicket taker', expected: 'tool:top_wicket_takers', check: expectTool('leading wicket taker', 'top_wicket_takers') },
   { set: 2, q: 'best bowlr', expected: 'tool:top_wicket_takers (typo)', check: expectTool('best bowlr', 'top_wicket_takers') },
@@ -143,7 +165,7 @@ for (const c of CASES) {
   }
 }
 
-console.log(`Independent fixture totals: runs=${totalRuns}, fours=${fours}, sixes=${sixes}, extras=${extras}`);
+console.log(`Independent fixture totals: runs=${totalRuns}, wickets=${totalWickets}, lastWicket=${lastWicket.batter} ${lastWicket.label}, fours=${fours}, sixes=${sixes}, extras=${extras}`);
 console.log(`Set 1 (core):               ${s1Pass}/${s1Total} (${((s1Pass / s1Total) * 100).toFixed(1)}%)`);
 console.log(`Set 2 (paraphrase/typos):   ${s2Pass}/${s2Total} (${((s2Pass / s2Total) * 100).toFixed(1)}%)`);
 console.log(`TOTAL EVAL SCORE:           ${s1Pass + s2Pass}/${CASES.length} (${(((s1Pass + s2Pass) / CASES.length) * 100).toFixed(1)}%) — 0 LLM calls used`);

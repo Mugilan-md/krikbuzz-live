@@ -8,6 +8,7 @@ import {
 import { validateCommentaryLine, validateNumberGrounding } from './grounding.js';
 import { isRefusalOrInjection, REFUSAL_LINE, routeQuestionByRules } from './askRouter.js';
 import { AskMatchService } from './askService.js';
+import { executeAskTool } from './askTools.js';
 import type { BallEventPayload } from '../domain/types.js';
 import type { DbPool } from '../db/pool.js';
 
@@ -185,7 +186,90 @@ describe('Ask router, refusals, injection & budget guard', () => {
     expect(routeQuestionByRules('Highest over?', players)?.name).toBe('highest_over');
     expect(routeQuestionByRules('Last 4 balls?', players)?.name).toBe('last_balls');
     expect(routeQuestionByRules('Fall of wickets?', players)?.name).toBe('fall_of_wickets');
+    expect(routeQuestionByRules('recent wickets', players)?.name).toBe('fall_of_wickets');
+    expect(routeQuestionByRules('who got out last', players)).toMatchObject({
+      name: 'fall_of_wickets',
+      args: { lastOnly: true },
+    });
+    expect(routeQuestionByRules('how many wickets down', players)?.name).toBe('wickets_count');
+    expect(routeQuestionByRules('how many wickets have fallen', players)?.name).toBe('wickets_count');
+    expect(routeQuestionByRules('wickets so far', players)?.name).toBe('wickets_count');
     expect(routeQuestionByRules('How many extras?', players)?.name).toBe('extras');
+  });
+
+  it('formats wickets_count count-first and fall_of_wickets with score-at-the-fall & innings label', async () => {
+    const sampleBalls = [
+      { seq: 1, innings: 1, over: 1, ball_in_over: 1, legal: true, runs_bat: 4, extras: 0, wicket: false, batter: 'Kiran Das', wicket_type: null },
+      { seq: 2, innings: 1, over: 1, ball_in_over: 2, legal: true, runs_bat: 0, extras: 0, wicket: true, batter: 'Kiran Das', wicket_type: 'caught' },
+      { seq: 3, innings: 2, over: 1, ball_in_over: 1, legal: true, runs_bat: 2, extras: 0, wicket: false, batter: 'Arjun Pillai', wicket_type: null },
+      { seq: 4, innings: 2, over: 1, ball_in_over: 2, legal: true, runs_bat: 4, extras: 0, wicket: false, batter: 'Arjun Pillai', wicket_type: null },
+      { seq: 5, innings: 2, over: 1, ball_in_over: 3, legal: true, runs_bat: 0, extras: 0, wicket: true, batter: 'Arjun Pillai', wicket_type: 'run-out' },
+    ];
+
+    const mockPool = {
+      query: async (sql: string, params: unknown[]) => {
+        if (sql.includes('ORDER BY seq DESC LIMIT 1')) {
+          const last = sampleBalls[sampleBalls.length - 1]!;
+          return { rows: [{ innings: last.innings, over: last.over }] };
+        }
+        if (sql.includes('total_wickets')) {
+          return {
+            rows: [{
+              total_wickets: String(sampleBalls.filter((b) => b.wicket).length),
+              total_balls: String(sampleBalls.length),
+            }],
+          };
+        }
+        if (sql.includes('SUM(CASE WHEN legal THEN 1 ELSE 0 END)')) {
+          const inn = Number(params[1]);
+          const subset = sampleBalls.filter((b) => b.innings === inn);
+          return {
+            rows: [{
+              runs: String(subset.reduce((s, b) => s + b.runs_bat + b.extras, 0)),
+              wickets: String(subset.filter((b) => b.wicket).length),
+              legal_balls: String(subset.filter((b) => b.legal).length),
+            }],
+          };
+        }
+        if (sql.includes('COUNT(*)::text AS cnt')) {
+          if (sql.includes('IN ($2, $3)')) {
+            const a = Number(params[1]);
+            const b = Number(params[2]);
+            return { rows: [{ cnt: String(sampleBalls.filter((r) => r.innings === a || r.innings === b).length) }] };
+          }
+          const inn = params.length > 1 ? Number(params[1]) : null;
+          const subset = inn ? sampleBalls.filter((b) => b.innings === inn) : sampleBalls;
+          return { rows: [{ cnt: String(subset.length) }] };
+        }
+        if (sql.includes('SELECT seq, innings, over, ball_in_over')) {
+          if (sql.includes('IN ($2, $3)')) {
+            const a = Number(params[1]);
+            const b = Number(params[2]);
+            return { rows: sampleBalls.filter((r) => r.innings === a || r.innings === b) };
+          }
+          const inn = params.length > 1 ? Number(params[1]) : null;
+          const subset = inn ? sampleBalls.filter((b) => b.innings === inn) : sampleBalls;
+          return { rows: subset };
+        }
+        return { rows: [] };
+      },
+    } as unknown as DbPool;
+
+    const countRes = await executeAskTool(mockPool, 'demo', { name: 'wickets_count', args: {}, scope: 'all' });
+    expect(countRes.answer).toMatch(/^1 wicket down in the current innings \(Match 1 · Innings 2\): 6\/1 after 0\.3 overs\./);
+    expect(countRes.answer).toContain('In the stored data (5 balls) there were 2 wickets.');
+
+    const fowRes = await executeAskTool(mockPool, 'demo', { name: 'fall_of_wickets', args: {}, scope: 'all' });
+    expect(fowRes.answer).toContain('1/6 (0.3 ov) Arjun Pillai, run-out');
+    expect(fowRes.answer).not.toContain('Kiran Das');
+
+    const lastOutRes = await executeAskTool(mockPool, 'demo', { name: 'fall_of_wickets', args: { lastOnly: true }, scope: 'all' });
+    expect(lastOutRes.answer).toMatch(/^Arjun Pillai was last out \(run-out\) at 1\/6 \(0\.3 ov\)/);
+
+    // Multi-innings scope includes innings label on each wicket item
+    const multiRes = await executeAskTool(mockPool, 'demo', { name: 'fall_of_wickets', args: {}, scope: 'current_match' });
+    expect(multiRes.answer).toContain('Match 1 · Innings 1');
+    expect(multiRes.answer).toContain('Match 1 · Innings 2');
   });
 
   it('catches unanswerable questions and prompt injection attempts', () => {

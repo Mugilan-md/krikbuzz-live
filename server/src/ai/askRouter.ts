@@ -239,14 +239,24 @@ export function routeQuestionByRules(
     return { name: 'extras', args: baseArgs, scope };
   }
 
-  // Fall of wickets / wickets down / wickets fallen / wickets so far
+  // Who got out last / fall of wickets / recent wickets / when did wickets fall
+  if (/\b(?:who\s+got\s+out\s+last|last\s+(?:batter|batsman|player)\s+out|last\s+wicket)\b/i.test(q)) {
+    return { name: 'fall_of_wickets', args: { ...baseArgs, lastOnly: true }, scope };
+  }
   if (
-    /\b(?:fall\s+of\s+wickets|which\s+wickets|who\s+got\s+out|recent\s+wickets|wickets?\s+(?:down|fallen|lost|so\s+far))\b/i.test(
+    /\b(?:fall\s+of\s+wickets|which\s+wickets|who\s+got\s+out|recent\s+wickets|when\s+did\s+wickets?\s+fall)\b/i.test(
       q
-    ) ||
-    (/\bhow\s+many\b/i.test(q) && hasFuzzyWord(tokens, ['wicket', 'wickets']))
+    )
   ) {
     return { name: 'fall_of_wickets', args: baseArgs, scope };
+  }
+
+  // Wicket count: "how many wickets down / fallen / lost / wickets so far"
+  if (
+    /\bwickets?\s+(?:down|fallen|lost|so\s+far)\b/i.test(q) ||
+    (/\bhow\s+many\b/i.test(q) && hasFuzzyWord(tokens, ['wicket', 'wickets']))
+  ) {
+    return { name: 'wickets_count', args: baseArgs, scope };
   }
 
   // Run rate / rr / required rate / scoring rate

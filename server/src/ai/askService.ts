@@ -108,9 +108,17 @@ const PLANNER_TOOL_DECLARATIONS = [
     },
   },
   {
-    name: 'fall_of_wickets',
-    description: 'Lists recent wickets.',
+    name: 'wickets_count',
+    description: 'Returns the number of wickets down in the current or specified innings, plus the total stored wickets.',
     parameters: { type: 'OBJECT', properties: { innings: { type: 'INTEGER' } } },
+  },
+  {
+    name: 'fall_of_wickets',
+    description: 'Lists the fall of wickets with score at the fall and ball label for the current or specified innings.',
+    parameters: {
+      type: 'OBJECT',
+      properties: { innings: { type: 'INTEGER' }, lastOnly: { type: 'BOOLEAN' } },
+    },
   },
 ];
 
