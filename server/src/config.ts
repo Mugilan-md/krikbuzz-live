@@ -28,6 +28,12 @@ const envSchema = z.object({
   GEMINI_RPD_LIMIT: z.coerce.number().int().positive().default(500),
   GROQ_RPM_LIMIT: z.coerce.number().int().positive().default(30),
   GROQ_RPD_LIMIT: z.coerce.number().int().positive().default(100),
+  COMMENTARY_PREFERRED_MODEL: z.string().default('gemma-4-31b-it'),
+  COMMENTARY_FALLBACK_MODEL: z.string().default('gemini-3.1-flash-lite'),
+  ASK_PLANNER_MODEL: z.string().default('gemini-3.1-flash-lite'),
+  ASK_PLANNER_FALLBACK_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  GEMMA_RPM_LIMIT: z.coerce.number().int().positive().default(30),
+  GEMMA_RPD_LIMIT: z.coerce.number().int().positive().default(14400),
   ADMIN_EMAIL: z.string().optional().default(''),
   ADMIN_PASSWORD: z.string().optional().default(''),
   SIM_INTERVAL_MS: z.coerce.number().int().min(100).max(3000).default(1800),
@@ -53,6 +59,12 @@ export interface AppConfig {
   GEMINI_RPD_LIMIT: number;
   GROQ_RPM_LIMIT: number;
   GROQ_RPD_LIMIT: number;
+  COMMENTARY_PREFERRED_MODEL: string;
+  COMMENTARY_FALLBACK_MODEL: string;
+  ASK_PLANNER_MODEL: string;
+  ASK_PLANNER_FALLBACK_MODEL: string;
+  GEMMA_RPM_LIMIT: number;
+  GEMMA_RPD_LIMIT: number;
   ADMIN_EMAIL: string;
   ADMIN_PASSWORD: string;
   SIM_INTERVAL_MS: number;

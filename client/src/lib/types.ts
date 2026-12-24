@@ -93,3 +93,17 @@ export interface ChatMessage {
   text: string;
   ts: string;
 }
+
+export interface AskResponse {
+  answer: string;
+  scope: string;
+  ballCount: number;
+  source: 'rules' | 'planner' | 'refusal';
+}
+
+export interface InningsSummary {
+  innings: number;
+  headline: string;
+  highlights: string[];
+  createdAt?: string;
+}

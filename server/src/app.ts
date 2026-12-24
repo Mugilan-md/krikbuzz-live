@@ -14,7 +14,10 @@ import { createAuthRouter } from './routes/auth.js';
 import { createMatchesRouter } from './routes/matches.js';
 import { createPredictionsRouter } from './routes/predictions.js';
 import { createChatRouter } from './routes/chat.js';
+import { createAiRouter } from './routes/ai.js';
 import { createModerationServiceFromConfig } from './services/chat.js';
+import { AiBudgetRegistry } from './ai/budget.js';
+import { AskMatchService } from './ai/askService.js';
 import type { ModerationService } from './moderation/llm.js';
 import type { RateLimiterStore } from './services/rateLimitStore.js';
 import type { MatchSimulator } from './services/simulator.js';
@@ -29,6 +32,9 @@ export interface AppDependencies {
   clientDistPath?: string;
   moderation?: ModerationService;
   chatRateLimiter?: RateLimiterStore;
+  askRateLimiter?: RateLimiterStore;
+  askService?: AskMatchService;
+  aiBudget?: AiBudgetRegistry;
   broadcastEvent?: (matchId: string, payload: Record<string, unknown>) => void;
 }
 
@@ -40,8 +46,61 @@ export function createApp(deps: AppDependencies): Express {
     clientDistPath = defaultClientDist,
     moderation = createModerationServiceFromConfig(config),
     chatRateLimiter,
+    askRateLimiter,
+    aiBudget = new AiBudgetRegistry(),
     broadcastEvent,
   } = deps;
+
+  if (!deps.aiBudget) {
+    aiBudget.register({
+      id: `commentary:preferred:${config.COMMENTARY_PREFERRED_MODEL}`,
+      provider: 'gemini',
+      model: config.COMMENTARY_PREFERRED_MODEL,
+      rpmLimit: config.GEMMA_RPM_LIMIT,
+      rpdLimit: config.GEMMA_RPD_LIMIT,
+    });
+    aiBudget.register({
+      id: `commentary:fallback:${config.COMMENTARY_FALLBACK_MODEL}`,
+      provider: 'gemini',
+      model: config.COMMENTARY_FALLBACK_MODEL,
+      rpmLimit: config.GEMINI_RPM_LIMIT,
+      rpdLimit: config.GEMINI_RPD_LIMIT,
+    });
+    aiBudget.register({
+      id: `planner:preferred:${config.ASK_PLANNER_MODEL}`,
+      provider: 'gemini',
+      model: config.ASK_PLANNER_MODEL,
+      rpmLimit: config.GEMINI_RPM_LIMIT,
+      rpdLimit: config.GEMINI_RPD_LIMIT,
+    });
+    aiBudget.register({
+      id: `planner:fallback:${config.ASK_PLANNER_FALLBACK_MODEL}`,
+      provider: 'gemini',
+      model: config.ASK_PLANNER_FALLBACK_MODEL,
+      rpmLimit: config.GEMINI_RPM_LIMIT,
+      rpdLimit: config.GEMINI_RPD_LIMIT,
+    });
+  }
+
+  const askService =
+    deps.askService ??
+    new AskMatchService({
+      preferredPlanner: config.GEMINI_API_KEY
+        ? {
+            id: `planner:preferred:${config.ASK_PLANNER_MODEL}`,
+            model: config.ASK_PLANNER_MODEL,
+            apiKey: config.GEMINI_API_KEY,
+          }
+        : null,
+      fallbackPlanner: config.GEMINI_API_KEY
+        ? {
+            id: `planner:fallback:${config.ASK_PLANNER_FALLBACK_MODEL}`,
+            model: config.ASK_PLANNER_FALLBACK_MODEL,
+            apiKey: config.GEMINI_API_KEY,
+          }
+        : null,
+      budget: aiBudget,
+    });
   const app = express();
 
   app.set('trust proxy', 1);
@@ -79,6 +138,33 @@ export function createApp(deps: AppDependencies): Express {
       moderation,
       rateLimiter: chatRateLimiter,
       broadcastChat: broadcastEvent,
+    })
+  );
+  app.use(
+    '/api',
+    createAiRouter(pool, config, {
+      askService,
+      budget: aiBudget,
+      askRateLimiter,
+      ladder: {
+        commentary: [
+          config.COMMENTARY_PREFERRED_MODEL,
+          config.COMMENTARY_FALLBACK_MODEL,
+          'template',
+        ],
+        planner: [
+          'rule-router',
+          config.ASK_PLANNER_MODEL,
+          config.ASK_PLANNER_FALLBACK_MODEL,
+          'refusal',
+        ],
+        moderation: [
+          'local-rules',
+          `${config.MODERATION_PRIMARY_PROVIDER}:${config.MODERATION_PRIMARY_MODEL}`,
+          `${config.MODERATION_FALLBACK_PROVIDER}:${config.MODERATION_FALLBACK_MODEL}`,
+          'local-fallback',
+        ],
+      },
     })
   );
 

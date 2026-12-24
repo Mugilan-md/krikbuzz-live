@@ -83,7 +83,19 @@ flowchart LR
 - **Benchmark-selected models (`scripts/bench-moderation.ts`, 10 abusive + 10 benign):**
   - **Primary:** Groq `qwen/qwen3.8-27b` (`p50: 225 ms`, `p95: 461 ms`, `10/10` valid JSON & accuracy on non-429 calls).
   - **Fallback:** Gemini `gemini-3.1-flash-lite` (`p50: 1026 ms`, `p95: 3860 ms`, `16/16` valid JSON & accuracy on non-429 calls).
-  - `gemini-3.5-flash-lite` hit `HTTP 429` quota on all 20 benchmark calls; all Groq models hit free-tier RPM/TPM burst limits after ~10 calls. Budget guards + caching prevent unnecessary calls.
+  - `gemini-3.5-flash-lite` hit `HTTP 429` quota on all 20 benchmark calls during testing. Budget guards + caching prevent unnecessary calls.
+
+## AI Design (Zero-LLM-First)
+
+- **Reliability ladder:**
+  - **Commentary (M6a):** every ball immediately stores & broadcasts a deterministic seeded template (`commentary_source='template'`). Only when an over completes **and** ≥1 WS client is connected **and** budget allows (<90% cap) does an async job upgrade the over via `gemma-4-31b-it` → `gemini-3.1-flash-lite` → keep template.
+  - **Ask the Match (M6b):** `prompt-injection & refusal guard` → `rule-based intent router` (0 LLM calls) → `optional Gemini function-calling planner` (`gemini-3.1-flash-lite` → `gemini-3.5-flash-lite`) → `closed read-only SQL tool` → `code-composed answer` (always states scope and ball count) → exact refusal line if unclassifiable.
+  - **Moderation (M5):** `local rules (0 network)` → `Groq qwen/qwen3.8-27b` → `Gemini gemini-3.1-flash-lite` → `local fallback`.
+  - **Innings Summary (G2):** deterministic headline + 3 highlights from SQL aggregates, stored idempotently in `innings_summaries` and broadcast on innings end.
+- **Hallucination prevention:** closed SQL tool set with `zod`-validated arguments, player names verified against stored match balls, code-composed answers (numbers can never be invented), and `validateCommentaryLine` rejecting any invented name, external cricketer, wrong roster player, ungrounded number, or >25 words.
+- **Rate limits & budgets:** shared `AiBudgetRegistry` caps LLM usage at **90%** of free-tier RPM/RPD limits. Admin-only `GET /api/ai/status` exposes live usage, last error, and ladder without any secrets.
+- **At 100,000 fans:** AI runs **off the broadcast hot path**. Commentary upgrades once per over (shared across all fans); Ask uses zero-LLM rule routing + cached SQL aggregates; fan-out scales horizontally via Redis pub/sub + read replicas.
+- **Eval (`scripts/eval-ask.ts`):** **25/25 (100%)** offline across 15 answerable intents and 10 unanswerable/injection refusals (0 LLM calls).
 
 ## Phase 1 API Endpoints
 

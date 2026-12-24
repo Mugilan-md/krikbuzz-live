@@ -14,6 +14,9 @@ import {
   handleBallForOverScoring,
   sweepUnscoredPredictions,
 } from './services/predictions.js';
+import { AiBudgetRegistry } from './ai/budget.js';
+import { CommentaryUpgrader, handleBallForCommentaryUpgrade } from './ai/commentary.js';
+import { handleBallForInningsSummary } from './ai/summary.js';
 import { WsHub } from './ws/hub.js';
 import { createApp } from './app.js';
 import { logger } from './logger.js';
@@ -61,21 +64,77 @@ async function main(): Promise<void> {
   });
   await demoSimulator.initFromDb();
 
+  const aiBudget = new AiBudgetRegistry();
+  aiBudget.register({
+    id: `commentary:preferred:${config.COMMENTARY_PREFERRED_MODEL}`,
+    provider: 'gemini',
+    model: config.COMMENTARY_PREFERRED_MODEL,
+    rpmLimit: config.GEMMA_RPM_LIMIT,
+    rpdLimit: config.GEMMA_RPD_LIMIT,
+  });
+  aiBudget.register({
+    id: `commentary:fallback:${config.COMMENTARY_FALLBACK_MODEL}`,
+    provider: 'gemini',
+    model: config.COMMENTARY_FALLBACK_MODEL,
+    rpmLimit: config.GEMINI_RPM_LIMIT,
+    rpdLimit: config.GEMINI_RPD_LIMIT,
+  });
+  aiBudget.register({
+    id: `planner:preferred:${config.ASK_PLANNER_MODEL}`,
+    provider: 'gemini',
+    model: config.ASK_PLANNER_MODEL,
+    rpmLimit: config.GEMINI_RPM_LIMIT,
+    rpdLimit: config.GEMINI_RPD_LIMIT,
+  });
+  aiBudget.register({
+    id: `planner:fallback:${config.ASK_PLANNER_FALLBACK_MODEL}`,
+    provider: 'gemini',
+    model: config.ASK_PLANNER_FALLBACK_MODEL,
+    rpmLimit: config.GEMINI_RPM_LIMIT,
+    rpdLimit: config.GEMINI_RPD_LIMIT,
+  });
+
+  const commentaryUpgrader = new CommentaryUpgrader({
+    preferred: config.GEMINI_API_KEY
+      ? {
+          id: `commentary:preferred:${config.COMMENTARY_PREFERRED_MODEL}`,
+          model: config.COMMENTARY_PREFERRED_MODEL,
+          apiKey: config.GEMINI_API_KEY,
+        }
+      : null,
+    fallback: config.GEMINI_API_KEY
+      ? {
+          id: `commentary:fallback:${config.COMMENTARY_FALLBACK_MODEL}`,
+          model: config.COMMENTARY_FALLBACK_MODEL,
+          apiKey: config.GEMINI_API_KEY,
+        }
+      : null,
+    budget: aiBudget,
+  });
+
   const simulators = new Map<string, MatchSimulator>([[DEMO_MATCH.id, demoSimulator]]);
-  // Late-bound broadcast wrapper so chat routes share the WsHub attached right after createApp
+  // Late-bound broadcast wrapper so routes share the WsHub attached right after createApp
   let wsHub: WsHub | null = null;
   const broadcastEvent = (matchId: string, payload: Record<string, unknown>) => {
     wsHub?.broadcastEvent(matchId, payload);
   };
-  const app = createApp({ pool, config, simulators, broadcastEvent });
+  const app = createApp({ pool, config, simulators, aiBudget, broadcastEvent });
   const server = http.createServer(app);
   wsHub = new WsHub(server, pool);
 
   // Hot path: broadcast immediately after DB commit, zero DB/LLM calls.
-  // Over scoring runs asynchronously strictly AFTER the ball is broadcast.
+  // Scoring, commentary upgrade, and innings summary all run asynchronously AFTER broadcast.
   demoSimulator.onBall((event) => {
     wsHub?.broadcastBall(event.matchId, event);
     void handleBallForOverScoring(pool, broadcastEvent, event);
+    handleBallForCommentaryUpgrade(
+      pool,
+      commentaryUpgrader,
+      event,
+      (matchId) => wsHub?.getConnectionCount(matchId) ?? 0,
+      broadcastEvent
+    );
+    handleBallForInningsSummary(pool, event, config.SIM_OVERS_PER_INNINGS, broadcastEvent);
   });
 
   demoSimulator.start();

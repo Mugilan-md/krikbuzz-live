@@ -9,13 +9,8 @@ import type {
   ScoreboardState,
   WicketType,
 } from '../domain/types.js';
-import {
-  applyBallToScoreboard,
-  computeScoreboard,
-  formatOvers,
-  formatRunRate,
-  toScoreSnapshot,
-} from '../domain/scoreboard.js';
+import { computeScoreboard, applyBallToScoreboard, formatOvers, formatRunRate, toScoreSnapshot } from '../domain/scoreboard.js';
+import { buildTemplateCommentary } from '../ai/commentary.js';
 import { AppError } from '../errors.js';
 
 interface MatchRow {
@@ -45,6 +40,7 @@ interface BallRow {
   non_striker: string | null;
   bowler: string;
   commentary: string | null;
+  commentary_source?: 'template' | 'ai' | null;
   created_at: Date | string;
 }
 
@@ -67,6 +63,7 @@ function mapBallRow(row: BallRow): BallRecord {
     nonStriker: row.non_striker ?? null,
     bowler: row.bowler,
     commentary: row.commentary,
+    commentarySource: row.commentary_source ?? (row.commentary ? 'template' : null),
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
   };
 }
@@ -149,7 +146,7 @@ export async function getBallsSince(
     pool,
     `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
             legal, runs_bat, extras, extra_type, wicket, wicket_type,
-            batter, non_striker, bowler, commentary, created_at
+            batter, non_striker, bowler, commentary, commentary_source, created_at
      FROM balls
      WHERE match_id = $1 AND seq > $2
      ORDER BY seq ASC`,
@@ -174,7 +171,7 @@ export async function getLatestInningsBalls(
     pool,
     `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
             legal, runs_bat, extras, extra_type, wicket, wicket_type,
-            batter, non_striker, bowler, commentary, created_at
+            batter, non_striker, bowler, commentary, commentary_source, created_at
      FROM balls
      WHERE match_id = $1 AND innings = $2
      ORDER BY seq ASC`,
@@ -205,6 +202,7 @@ export function toBallEventPayload(
     ...(ball.nonStriker ? { nonStriker: ball.nonStriker } : {}),
     bowler: ball.bowler,
     commentary: ball.commentary,
+    ...(ball.commentarySource ? { commentarySource: ball.commentarySource } : {}),
     score,
     ts: ball.createdAt,
   };
@@ -224,6 +222,23 @@ export async function insertBallWithSeq(
   delivery: DeliveryInput,
   previousScoreboard?: ScoreboardState | null
 ): Promise<{ event: BallEventPayload; scoreboard: ScoreboardState }> {
+  // Deterministic template commentary generated synchronously with zero LLM latency
+  const templateScore = previousScoreboard
+    ? {
+        runs: previousScoreboard.runs + delivery.runsBat + delivery.extras,
+        wickets: previousScoreboard.wickets + (delivery.wicket ? 1 : 0),
+        overs: formatOvers(
+          (previousScoreboard.innings === delivery.innings ? previousScoreboard.legalBalls : 0) +
+            (delivery.legal ? 1 : 0)
+        ),
+      }
+    : undefined;
+  const templateText = buildTemplateCommentary(
+    delivery.over * 10 + delivery.deliveryInOver,
+    delivery,
+    templateScore
+  );
+
   return withDbRetry(async () => {
     const insertRes = await pool.query<BallRow>(
       `WITH next_seq AS (
@@ -235,16 +250,16 @@ export async function insertBallWithSeq(
        INSERT INTO balls (
          match_id, seq, innings, over, ball_in_over, delivery_in_over,
          legal, runs_bat, extras, extra_type, wicket, wicket_type,
-         batter, non_striker, bowler, commentary
+         batter, non_striker, bowler, commentary, commentary_source
        )
        SELECT
          next_seq.match_id, next_seq.last_seq, $2, $3, $4, $5,
          $6, $7, $8, $9, $10, $11,
-         $12, $13, $14, $15
+         $12, $13, $14, $15, 'template'
        FROM next_seq
        RETURNING id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
                  legal, runs_bat, extras, extra_type, wicket, wicket_type,
-                 batter, non_striker, bowler, commentary, created_at`,
+                 batter, non_striker, bowler, commentary, commentary_source, created_at`,
       [
         matchId,
         delivery.innings,
@@ -260,7 +275,7 @@ export async function insertBallWithSeq(
         delivery.batter,
         delivery.nonStriker ?? null,
         delivery.bowler,
-        null,
+        templateText,
       ]
     );
 

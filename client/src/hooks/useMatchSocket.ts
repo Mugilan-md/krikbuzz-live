@@ -29,6 +29,7 @@ export interface BallMessage {
   nonStriker?: string | null;
   bowler: string;
   commentary: string | null;
+  commentarySource?: 'template' | 'ai' | null;
   score: ScoreSnapshot;
   ts: string;
 }
@@ -37,6 +38,7 @@ export interface CommentaryMessage {
   type: 'commentary';
   seq: number;
   text: string;
+  source?: 'template' | 'ai';
 }
 
 export interface GenericWsMessage {

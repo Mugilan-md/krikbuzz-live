@@ -60,6 +60,7 @@ interface BallRow {
   non_striker: string | null;
   bowler: string;
   commentary: string | null;
+  commentary_source?: 'template' | 'ai' | null;
   created_at: Date | string;
 }
 
@@ -128,7 +129,7 @@ export async function streamBallsReplayFromDb(
     const { rows } = await pool.query<BallRow>(
       `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
               legal, runs_bat, extras, extra_type, wicket, wicket_type,
-              batter, non_striker, bowler, commentary, created_at
+              batter, non_striker, bowler, commentary, commentary_source, created_at
        FROM balls
        WHERE match_id = $1 AND seq > $2
        ORDER BY seq ASC
@@ -158,6 +159,7 @@ export async function streamBallsReplayFromDb(
         nonStriker: row.non_striker ?? null,
         bowler: row.bowler,
         commentary: row.commentary,
+        commentarySource: row.commentary_source ?? (row.commentary ? 'template' : null),
         createdAt:
           row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       };

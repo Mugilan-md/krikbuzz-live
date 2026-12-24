@@ -35,6 +35,7 @@ export interface BallRecord {
   nonStriker?: string | null;
   bowler: string;
   commentary: string | null;
+  commentarySource?: 'template' | 'ai' | null;
   createdAt: string;
 }
 
@@ -102,6 +103,7 @@ export interface BallEventPayload {
   nonStriker?: string;
   bowler: string;
   commentary: string | null;
+  commentarySource?: 'template' | 'ai' | null;
   score: ScoreSnapshot;
   ts: string;
 }

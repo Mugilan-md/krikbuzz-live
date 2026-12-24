@@ -7,13 +7,14 @@ import {
   type GenericWsMessage,
   type ScoreSnapshot,
 } from '../hooks/useMatchSocket';
-import { ApiError, apiGetMatchBalls, apiGetMatchState } from '../lib/api';
-import type { ChatMessage, LeaderboardEntry, MatchStateResponse, MatchTab, PublicUser } from '../lib/types';
+import { ApiError, apiGetMatchBalls, apiGetMatchState, apiGetSummary } from '../lib/api';
+import type { ChatMessage, InningsSummary, LeaderboardEntry, MatchStateResponse, MatchTab, PublicUser } from '../lib/types';
+import { AskTab } from '../components/AskTab';
 import { BallFeed } from '../components/BallFeed';
 import { MatchTabBar } from '../components/BottomNav';
 import { CaughtUpToast } from '../components/CaughtUpToast';
 import { ChatTab } from '../components/ChatTab';
-import { ComingSoonTab } from '../components/ComingSoonTab';
+import { InningsSummaryCard } from '../components/InningsSummaryCard';
 import { LeaderboardTab } from '../components/LeaderboardTab';
 import { PredictTab } from '../components/PredictTab';
 import { ScoreboardHeader } from '../components/ScoreboardHeader';
@@ -51,6 +52,7 @@ export function MatchCentreView({
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [liveLeaderboard, setLiveLeaderboard] = useState<LeaderboardEntry[] | null>(null);
   const [liveChatMessages, setLiveChatMessages] = useState<ChatMessage[]>([]);
+  const [latestSummary, setLatestSummary] = useState<InningsSummary | null>(null);
   const [predictRefreshSignal, setPredictRefreshSignal] = useState(0);
   const [chatReconnectSignal, setChatReconnectSignal] = useState(0);
   const prevConnRef = useRef<ConnectionState | null>(null);
@@ -77,6 +79,9 @@ export function MatchCentreView({
       const highestSeq = trimmed.reduce((acc, b) => Math.max(acc, b.seq), stateRes.lastSeq);
       setInitialLastSeq(highestSeq);
       setReadyForSocket(true);
+      void apiGetSummary(matchId)
+        .then((s) => setLatestSummary(s.summary))
+        .catch(() => {});
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);
@@ -150,7 +155,11 @@ export function MatchCentreView({
 
   const handleCommentary = useCallback((msg: CommentaryMessage) => {
     setBalls((prev) =>
-      prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: msg.text } : b))
+      prev.map((b) =>
+        b.seq === msg.seq
+          ? { ...b, commentary: msg.text, commentarySource: msg.source ?? 'ai' }
+          : b
+      )
     );
   }, []);
 
@@ -171,6 +180,15 @@ export function MatchCentreView({
 
       if (msg.type === 'leaderboard' && Array.isArray(msg.leaderboard)) {
         setLiveLeaderboard(msg.leaderboard as LeaderboardEntry[]);
+        return;
+      }
+
+      if (msg.type === 'summary' && typeof msg.headline === 'string' && Array.isArray(msg.highlights)) {
+        setLatestSummary({
+          innings: typeof msg.innings === 'number' ? msg.innings : 1,
+          headline: msg.headline,
+          highlights: msg.highlights.map(String),
+        });
         return;
       }
 
@@ -300,7 +318,10 @@ export function MatchCentreView({
 
       <div role="tabpanel" aria-label={`${activeTab} panel`}>
         {activeTab === 'live' && (
-          <BallFeed balls={balls} liveAnnouncement={liveAnnouncement} />
+          <div className="space-y-4">
+            {latestSummary && <InningsSummaryCard summary={latestSummary} />}
+            <BallFeed balls={balls} liveAnnouncement={liveAnnouncement} />
+          </div>
         )}
 
         {activeTab === 'predict' && (
@@ -334,10 +355,7 @@ export function MatchCentreView({
         )}
 
         {activeTab === 'ask' && (
-          <ComingSoonTab
-            title="Ask the Match"
-            description="Tool-grounded AI Q&A powered strictly by live match data."
-          />
+          <AskTab matchId={matchId} user={user} onGoAuth={onGoAuth} />
         )}
       </div>
 

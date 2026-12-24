@@ -155,9 +155,11 @@ export function BallFeed({ balls, liveAnnouncement }: BallFeedProps) {
 
                   {ball.commentary && (
                     <p className="mt-1 flex items-start gap-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                      <span className="mt-0.5 inline-flex shrink-0 items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                        AI
-                      </span>
+                      {ball.commentarySource === 'ai' && (
+                        <span className="mt-0.5 inline-flex shrink-0 items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                          AI
+                        </span>
+                      )}
                       <span>{ball.commentary}</span>
                     </p>
                   )}

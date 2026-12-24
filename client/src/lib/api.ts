@@ -1,8 +1,10 @@
 import { getStoredToken } from './auth';
 import type {
+  AskResponse,
   AuthResponse,
   BallsResponse,
   ChatMessage,
+  InningsSummary,
   LeaderboardEntry,
   MatchStateResponse,
   MatchSummary,
@@ -179,5 +181,25 @@ export function apiPostChatMessage(
       method: 'POST',
       body: JSON.stringify({ text }),
     }
+  );
+}
+
+export function apiAskMatch(
+  matchId: string,
+  question: string
+): Promise<AskResponse> {
+  return apiFetch<AskResponse>(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
+    method: 'POST',
+    body: JSON.stringify({ question }),
+  });
+}
+
+export function apiGetSummary(
+  matchId: string,
+  innings?: number
+): Promise<{ summary: InningsSummary | null }> {
+  const qs = innings !== undefined ? `?innings=${encodeURIComponent(String(innings))}` : '';
+  return apiFetch<{ summary: InningsSummary | null }>(
+    `/api/matches/${encodeURIComponent(matchId)}/summary${qs}`
   );
 }
