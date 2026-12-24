@@ -272,7 +272,11 @@ export class CommentaryUpgrader {
           generationConfig: {
             temperature: 0.4,
             maxOutputTokens: 512,
-            ...(cfg.model.startsWith('gemini-3') ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            ...(cfg.model.startsWith('gemini-3.5')
+              ? { thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+              : cfg.model.startsWith('gemini-3')
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : {}),
           },
         }),
       });
