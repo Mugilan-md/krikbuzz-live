@@ -3,7 +3,7 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import type { DbPool } from '../db/pool.js';
 import type { BallEventPayload, ScoreboardState } from '../domain/types.js';
 import { applyBallToScoreboard, formatOvers, formatRunRate, toScoreSnapshot } from '../domain/scoreboard.js';
-import { getMatchRow, toBallEventPayload } from '../services/matches.js';
+import { getMatchRow, getOldestSeq, toBallEventPayload } from '../services/matches.js';
 import { logger } from '../logger.js';
 import type { SequencedFrame } from './replay.js';
 
@@ -15,7 +15,7 @@ export type ReplayFetcher = (
 
 export type MatchInfoFetcher = (
   matchId: string
-) => Promise<{ lastSeq: number } | null>;
+) => Promise<{ lastSeq: number; oldestSeq?: number | null } | null>;
 
 interface ClientEntry {
   ws: WebSocket;
@@ -32,6 +32,7 @@ export interface WsHubOptions {
   heartbeatIntervalMs?: number;
   maxBufferedAmountBytes?: number;
   maxReplayBufferSize?: number;
+  maxConnections?: number;
   replayBatchSize?: number;
   replayFetcher?: ReplayFetcher;
   matchInfoFetcher?: MatchInfoFetcher;
@@ -40,6 +41,7 @@ export interface WsHubOptions {
 const DEFAULT_HEARTBEAT_MS = 15_000;
 const DEFAULT_MAX_BUFFERED_BYTES = 1 * 1024 * 1024; // 1 MB
 const DEFAULT_MAX_REPLAY_BUFFER = 500;
+const DEFAULT_MAX_CONNECTIONS = 2000;
 const DEFAULT_REPLAY_BATCH_SIZE = 200;
 
 interface BallRow {
@@ -184,6 +186,7 @@ export class WsHub {
   private readonly heartbeatTimer: NodeJS.Timeout;
   private readonly maxBufferedBytes: number;
   private readonly maxReplayBuffer: number;
+  private readonly maxConnections: number;
   private readonly replayBatchSize: number;
   private readonly replayFetcher: ReplayFetcher;
   private readonly matchInfoFetcher: MatchInfoFetcher;
@@ -195,6 +198,7 @@ export class WsHub {
   ) {
     this.maxBufferedBytes = options.maxBufferedAmountBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
     this.maxReplayBuffer = options.maxReplayBufferSize ?? DEFAULT_MAX_REPLAY_BUFFER;
+    this.maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
     this.replayBatchSize = options.replayBatchSize ?? DEFAULT_REPLAY_BATCH_SIZE;
 
     this.replayFetcher =
@@ -209,8 +213,11 @@ export class WsHub {
       (async (matchId) => {
         if (!pool) return null;
         try {
-          const match = await getMatchRow(pool, matchId);
-          return { lastSeq: match.last_seq };
+          const [match, oldestSeq] = await Promise.all([
+            getMatchRow(pool, matchId),
+            getOldestSeq(pool, matchId),
+          ]);
+          return { lastSeq: match.last_seq, oldestSeq };
         } catch {
           return null;
         }
@@ -335,6 +342,12 @@ export class WsHub {
       parsedSince = n;
     }
 
+    // Enforce global WS connection limit (no per-IP limit below 200)
+    if (this.getConnectionCount() >= this.maxConnections) {
+      ws.close(1013, 'Server at maximum WebSocket capacity');
+      return;
+    }
+
     // Register socket in buffering mode BEFORE any async DB query
     const client: ClientEntry = {
       ws,
@@ -346,6 +359,7 @@ export class WsHub {
       nonBallBuffer: [],
     };
     this.addClient(client);
+    logger.info({ event: 'ws_connect', matchId, clients: this.getConnectionCount() }, 'WS connected');
 
     ws.on('pong', () => {
       client.isAlive = true;
@@ -355,8 +369,9 @@ export class WsHub {
       // Read-only stream; actions go through REST with JWT auth
     });
 
-    ws.on('close', () => {
+    ws.on('close', (code) => {
       this.removeClient(client);
+      logger.info({ event: 'ws_disconnect', matchId, code, clients: this.getConnectionCount() }, 'WS disconnected');
     });
 
     ws.on('error', (err) => {
@@ -382,6 +397,8 @@ export class WsHub {
       }
 
       const effectiveSince = parsedSince !== null ? parsedSince : matchInfo.lastSeq;
+      const oldestSeq = matchInfo.oldestSeq ?? null;
+      const truncated = oldestSeq !== null && effectiveSince < oldestSeq - 1;
       client.lastSentSeq = effectiveSince;
 
       if (ws.readyState !== WebSocket.OPEN) {
@@ -396,6 +413,7 @@ export class WsHub {
           matchId,
           lastSeq: matchInfo.lastSeq,
           since: effectiveSince,
+          ...(truncated ? { truncated: true, oldestSeq } : oldestSeq !== null ? { oldestSeq } : {}),
           ts: new Date().toISOString(),
         })
       );

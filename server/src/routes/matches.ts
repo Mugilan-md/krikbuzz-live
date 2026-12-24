@@ -51,6 +51,8 @@ export function createMatchesRouter(
       }
 
       const allBalls = await getBallsSince(pool, matchId, 0);
+      const oldestSeq = allBalls.length > 0 ? allBalls[0]!.seq : null;
+      const truncated = oldestSeq !== null && parsedSince.data < oldestSeq - 1;
       const ballsSince = allBalls.filter((b) => b.seq > parsedSince.data);
 
       // Compute running score snapshots per ball for consistent client consumption
@@ -66,7 +68,10 @@ export function createMatchesRouter(
       }
 
       const balls = ballsSince.map((b) => toBallEventPayload(b, scoreBySeq.get(b.seq)!));
-      res.json({ balls });
+      res.json({
+        balls,
+        ...(truncated ? { truncated: true, oldestSeq } : oldestSeq !== null ? { oldestSeq } : {}),
+      });
     } catch (err) {
       next(err);
     }

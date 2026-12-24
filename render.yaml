@@ -12,6 +12,12 @@ services:
         value: "1800"
       - key: SIM_OVERS_PER_INNINGS
         value: "5"
+      - key: DEMO_BALL_RETENTION
+        value: "4000"
+      - key: CHAT_RETENTION
+        value: "2000"
+      - key: SUMMARY_RETENTION
+        value: "200"
       - key: MODERATION_PRIMARY_PROVIDER
         value: "groq"
       - key: MODERATION_PRIMARY_MODEL

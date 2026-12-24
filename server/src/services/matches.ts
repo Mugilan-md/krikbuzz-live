@@ -1,5 +1,5 @@
 import type { DbPool } from '../db/pool.js';
-import { queryWithRetry, withDbRetry } from '../db/pool.js';
+import { queryWithRetry } from '../db/pool.js';
 import type {
   BallEventPayload,
   BallRecord,
@@ -208,10 +208,19 @@ export function toBallEventPayload(
   };
 }
 
+export async function getOldestSeq(pool: DbPool, matchId: string): Promise<number | null> {
+  const { rows } = await queryWithRetry<{ oldest_seq: number | null }>(
+    pool,
+    'SELECT MIN(seq) AS oldest_seq FROM balls WHERE match_id = $1',
+    [matchId]
+  );
+  return rows[0]?.oldest_seq ?? null;
+}
+
 /**
- * Allocates seq and inserts the ball atomically in ONE SQL statement (CTE),
- * cutting remote DB round-trips from 4 (BEGIN/UPDATE/INSERT/COMMIT) to 1 while
- * guaranteeing strictly increasing seq with zero gaps or duplicates.
+ * Allocates seq and inserts the ball atomically in ONE SQL statement (CTE).
+ * Deliberately NOT wrapped in a retry: if a network drop happens after Postgres
+ * commits the CTE, retrying could allocate a second seq and insert a duplicate ball.
  *
  * When `previousScoreboard` is supplied, updates the score in O(1) without reloading
  * all balls of the innings from Postgres.
@@ -239,77 +248,75 @@ export async function insertBallWithSeq(
     templateScore
   );
 
-  return withDbRetry(async () => {
-    const insertRes = await pool.query<BallRow>(
-      `WITH next_seq AS (
-         UPDATE matches
-         SET last_seq = last_seq + 1
-         WHERE id = $1
-         RETURNING id AS match_id, last_seq
-       )
-       INSERT INTO balls (
-         match_id, seq, innings, over, ball_in_over, delivery_in_over,
-         legal, runs_bat, extras, extra_type, wicket, wicket_type,
-         batter, non_striker, bowler, commentary, commentary_source
-       )
-       SELECT
-         next_seq.match_id, next_seq.last_seq, $2, $3, $4, $5,
-         $6, $7, $8, $9, $10, $11,
-         $12, $13, $14, $15, 'template'
-       FROM next_seq
-       RETURNING id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
-                 legal, runs_bat, extras, extra_type, wicket, wicket_type,
-                 batter, non_striker, bowler, commentary, commentary_source, created_at`,
-      [
-        matchId,
-        delivery.innings,
-        delivery.over,
-        delivery.ballInOver,
-        delivery.deliveryInOver,
-        delivery.legal,
-        delivery.runsBat,
-        delivery.extras,
-        delivery.extraType,
-        delivery.wicket,
-        delivery.wicketType,
-        delivery.batter,
-        delivery.nonStriker ?? null,
-        delivery.bowler,
-        templateText,
-      ]
+  const insertRes = await pool.query<BallRow>(
+    `WITH next_seq AS (
+       UPDATE matches
+       SET last_seq = last_seq + 1
+       WHERE id = $1
+       RETURNING id AS match_id, last_seq
+     )
+     INSERT INTO balls (
+       match_id, seq, innings, over, ball_in_over, delivery_in_over,
+       legal, runs_bat, extras, extra_type, wicket, wicket_type,
+       batter, non_striker, bowler, commentary, commentary_source
+     )
+     SELECT
+       next_seq.match_id, next_seq.last_seq, $2, $3, $4, $5,
+       $6, $7, $8, $9, $10, $11,
+       $12, $13, $14, $15, 'template'
+     FROM next_seq
+     RETURNING id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
+               legal, runs_bat, extras, extra_type, wicket, wicket_type,
+               batter, non_striker, bowler, commentary, commentary_source, created_at`,
+    [
+      matchId,
+      delivery.innings,
+      delivery.over,
+      delivery.ballInOver,
+      delivery.deliveryInOver,
+      delivery.legal,
+      delivery.runsBat,
+      delivery.extras,
+      delivery.extraType,
+      delivery.wicket,
+      delivery.wicketType,
+      delivery.batter,
+      delivery.nonStriker ?? null,
+      delivery.bowler,
+      templateText,
+    ]
+  );
+
+  const row = insertRes.rows[0];
+  if (!row) {
+    throw new AppError(404, 'match_not_found', `Match '${matchId}' not found`);
+  }
+
+  const ball = mapBallRow(row);
+
+  let scoreboard: ScoreboardState;
+  if (previousScoreboard !== undefined) {
+    scoreboard = applyBallToScoreboard(previousScoreboard, ball);
+  } else {
+    const inningsRes = await pool.query<BallRow>(
+      `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
+              legal, runs_bat, extras, extra_type, wicket, wicket_type,
+              batter, non_striker, bowler, commentary, created_at
+       FROM balls
+       WHERE match_id = $1 AND innings = $2
+       ORDER BY seq ASC`,
+      [matchId, delivery.innings]
     );
+    scoreboard = computeScoreboard(inningsRes.rows.map(mapBallRow), delivery.innings);
+  }
 
-    const row = insertRes.rows[0];
-    if (!row) {
-      throw new AppError(404, 'match_not_found', `Match '${matchId}' not found`);
-    }
+  const event = toBallEventPayload(ball, toScoreSnapshot(scoreboard));
+  if (delivery.nonStriker) {
+    event.nonStriker = delivery.nonStriker;
+  }
 
-    const ball = mapBallRow(row);
-
-    let scoreboard: ScoreboardState;
-    if (previousScoreboard !== undefined) {
-      scoreboard = applyBallToScoreboard(previousScoreboard, ball);
-    } else {
-      const inningsRes = await pool.query<BallRow>(
-        `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
-                legal, runs_bat, extras, extra_type, wicket, wicket_type,
-                batter, non_striker, bowler, commentary, created_at
-         FROM balls
-         WHERE match_id = $1 AND innings = $2
-         ORDER BY seq ASC`,
-        [matchId, delivery.innings]
-      );
-      scoreboard = computeScoreboard(inningsRes.rows.map(mapBallRow), delivery.innings);
-    }
-
-    const event = toBallEventPayload(ball, toScoreSnapshot(scoreboard));
-    if (delivery.nonStriker) {
-      event.nonStriker = delivery.nonStriker;
-    }
-
-    return {
-      event,
-      scoreboard,
-    };
-  });
+  return {
+    event,
+    scoreboard,
+  };
 }

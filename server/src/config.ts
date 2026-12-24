@@ -44,6 +44,9 @@ const envSchema = z.object({
   ADMIN_PASSWORD: z.string().optional().default(''),
   SIM_INTERVAL_MS: z.coerce.number().int().min(100).max(3000).default(1800),
   SIM_OVERS_PER_INNINGS: z.coerce.number().int().min(1).max(50).default(5),
+  DEMO_BALL_RETENTION: z.coerce.number().int().min(50).max(100000).default(4000),
+  CHAT_RETENTION: z.coerce.number().int().min(50).max(100000).default(2000),
+  SUMMARY_RETENTION: z.coerce.number().int().min(10).max(10000).default(200),
   REDIS_URL: z.string().optional().default(''),
   VAPID_PUBLIC_KEY: z.string().optional().default(''),
   VAPID_PRIVATE_KEY: z.string().optional().default(''),
@@ -78,6 +81,9 @@ export interface AppConfig {
   ADMIN_PASSWORD: string;
   SIM_INTERVAL_MS: number;
   SIM_OVERS_PER_INNINGS: number;
+  DEMO_BALL_RETENTION: number;
+  CHAT_RETENTION: number;
+  SUMMARY_RETENTION: number;
   REDIS_URL: string;
   VAPID_PUBLIC_KEY: string;
   VAPID_PRIVATE_KEY: string;
