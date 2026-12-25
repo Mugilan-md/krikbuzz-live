@@ -107,10 +107,27 @@ npx --workspace=server tsx ../scripts/contract-check.ts --base-url https://krikb
 npx --workspace=server tsx ../scripts/loadtest.ts
 ```
 
-- **Tests:** unit + isolated Postgres integration suite (`vitest`) green across auth, scoreboard, predictions race/sweeper, chat 422/429, AI grounding, retention, slim logging, and `GET /api/admin/status`.
+- **Tests:** unit + isolated Postgres integration suite (`vitest`) green across auth, scoreboard, predictions race/sweeper, chat 422/429, AI grounding, retention, slim logging, and `GET /api/admin/status`; client `axe-core` + keyboard suite runs as part of root `npm test`.
 - **Ask eval:** `61/61 (100.0%)` + zero-wicket fallback `2/2 (100.0%)`.
 - **Live Render 50-client WS load test:** 0 duplicates, 0 gaps, 0 out-of-order, arrival spread p50 `31 ms` / max `57 ms`.
 - **Contract check:** `14/14 PASS` in full mode; `--read-only` safe on live URL.
+- **Reports:** [Phase 7A Soak & Gap Report](./docs/reports/phase7a-soak-report.md) · [Phase 7B Addendum & Diagnostics](./docs/reports/phase7b-addendum-report.md) · [Phase 7D Sequential Retention Report](./docs/reports/phase7d-report.md).
+
+---
+
+## Accessibility
+
+- **Verified (automated `axe-core` + `jsdom` + keyboard tests in `client/src/a11y.test.tsx`):**
+  - **0 serious or critical axe violations** across Match List, Sign in, Sign up, Live (with innings summary + AI commentary), Predict, Board, Chat, Ask (answer + refusal cards), Admin cards (`SimulatorPanel` + `AdminStatusCard`), 404 Not Found, and `ErrorBoundary` fallback.
+  - Keyboard navigation verified: WAI-ARIA tablist `ArrowRight`, `ArrowLeft`, `Home`, `End`, skip-to-content link targeting `#main-content`, and `Enter` submitting Chat and Ask forms.
+- **Not yet verified:** manual testing with a real screen reader (NVDA / VoiceOver / TalkBack) and computed CSS `color-contrast` inside a live browser engine (`color-contrast` rule is disabled in `jsdom`).
+
+---
+
+## Known Limitations
+
+- **`npm audit` finding:** `zod < 4.6.6` (`GHSA-mrhx-c7xc-m3w5`, high severity: memory exhaustion on oversized constrained collections). Mitigated in production by the strict `20kb` JSON request body limit (`413 payload_too_large`). Fixing requires a breaking upgrade to `zod@4`.
+- **G1 / bonus features:** multi-instance Redis pub/sub, PWA offline scorecard, Web Push wickets, and voice Ask are planned for Phase 8.
 
 ---
 
