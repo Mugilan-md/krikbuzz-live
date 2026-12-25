@@ -34,8 +34,21 @@ interface BallBadgeProps {
   size?: 'sm' | 'md';
 }
 
+export function getBallScreenReaderText(ball: BallMessage): string {
+  if (ball.wicket) return ball.wicketType ? `Wicket (${ball.wicketType})` : 'Wicket';
+  if (ball.extraType === 'wide') return 'Wide';
+  if (ball.extraType === 'no-ball') return ball.runs > 0 ? `No ball plus ${ball.runs} runs` : 'No ball';
+  if (ball.extraType === 'bye') return `${ball.extras} ${ball.extras === 1 ? 'bye' : 'byes'}`;
+  if (ball.extraType === 'leg-bye') return `${ball.extras} ${ball.extras === 1 ? 'leg bye' : 'leg byes'}`;
+  if (ball.runs === 6) return 'Six';
+  if (ball.runs === 4) return 'Four';
+  if (ball.runs === 0) return 'Dot ball';
+  return `${ball.runs} ${ball.runs === 1 ? 'run' : 'runs'}`;
+}
+
 export function BallBadge({ ball, size = 'md' }: BallBadgeProps) {
   const label = getBallLabel(ball);
+  const srText = getBallScreenReaderText(ball);
   const colorClasses = getBallBadgeClasses(ball);
   const sizeClasses =
     size === 'sm'
@@ -49,9 +62,10 @@ export function BallBadge({ ball, size = 'md' }: BallBadgeProps) {
   return (
     <span
       className={`inline-flex shrink-0 items-center justify-center rounded-full border font-bold tabular-nums shadow-sm ${sizeClasses} ${colorClasses}`}
-      title={`Over ${ball.over}.${ball.ball}: ${label}`}
+      title={`Over ${ball.over - 1}.${ball.ball}: ${srText}`}
     >
-      {label}
+      <span aria-hidden="true">{label}</span>
+      <span className="sr-only">{srText}</span>
     </span>
   );
 }
