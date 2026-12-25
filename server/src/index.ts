@@ -144,7 +144,14 @@ async function main(): Promise<void> {
   const broadcastEvent = (matchId: string, payload: Record<string, unknown>) => {
     wsHub?.broadcastEvent(matchId, payload);
   };
-  const app = createApp({ pool, config, simulators, aiBudget, broadcastEvent });
+  const app = createApp({
+    pool,
+    config,
+    simulators,
+    aiBudget,
+    broadcastEvent,
+    getWsClientCount: () => wsHub?.getConnectionCount() ?? 0,
+  });
   const server = http.createServer(app);
   wsHub = new WsHub(server, pool);
 

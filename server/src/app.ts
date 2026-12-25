@@ -18,6 +18,7 @@ import { createMatchesRouter } from './routes/matches.js';
 import { createPredictionsRouter } from './routes/predictions.js';
 import { createChatRouter } from './routes/chat.js';
 import { createAiRouter } from './routes/ai.js';
+import { createAdminRouter } from './routes/admin.js';
 import { createModerationServiceFromConfig } from './services/chat.js';
 import { AiBudgetRegistry } from './ai/budget.js';
 import { AskMatchService } from './ai/askService.js';
@@ -39,6 +40,7 @@ export interface AppDependencies {
   askService?: AskMatchService;
   aiBudget?: AiBudgetRegistry;
   broadcastEvent?: (matchId: string, payload: Record<string, unknown>) => void;
+  getWsClientCount?: () => number;
   httpLogger?: Logger;
 }
 
@@ -73,6 +75,7 @@ export function createApp(deps: AppDependencies): Express {
     askRateLimiter,
     aiBudget = new AiBudgetRegistry(),
     broadcastEvent,
+    getWsClientCount = () => 0,
     httpLogger = defaultLogger,
   } = deps;
   const logger = httpLogger;
@@ -199,33 +202,43 @@ export function createApp(deps: AppDependencies): Express {
       broadcastChat: broadcastEvent,
     })
   );
+  const aiLadder = {
+    commentary: [
+      config.COMMENTARY_PREFERRED_MODEL,
+      config.COMMENTARY_FALLBACK_MODEL,
+      `groq:${config.COMMENTARY_GROQ_MODEL}`,
+      ...(config.ENABLE_GEMMA_COMMENTARY ? ['gemma-4-31b-it'] : []),
+      'template',
+    ],
+    planner: [
+      'rule-router',
+      config.ASK_PLANNER_MODEL,
+      `groq:${config.ASK_PLANNER_GROQ_MODEL}`,
+      'refusal',
+    ],
+    moderation: [
+      'local-rules',
+      `${config.MODERATION_PRIMARY_PROVIDER}:${config.MODERATION_PRIMARY_MODEL}`,
+      `${config.MODERATION_FALLBACK_PROVIDER}:${config.MODERATION_FALLBACK_MODEL}`,
+      'local-fallback',
+    ],
+  };
+
   app.use(
     '/api',
     createAiRouter(pool, config, {
       askService,
       budget: aiBudget,
       askRateLimiter,
-      ladder: {
-        commentary: [
-          config.COMMENTARY_PREFERRED_MODEL,
-          config.COMMENTARY_FALLBACK_MODEL,
-          `groq:${config.COMMENTARY_GROQ_MODEL}`,
-          ...(config.ENABLE_GEMMA_COMMENTARY ? ['gemma-4-31b-it'] : []),
-          'template',
-        ],
-        planner: [
-          'rule-router',
-          config.ASK_PLANNER_MODEL,
-          `groq:${config.ASK_PLANNER_GROQ_MODEL}`,
-          'refusal',
-        ],
-        moderation: [
-          'local-rules',
-          `${config.MODERATION_PRIMARY_PROVIDER}:${config.MODERATION_PRIMARY_MODEL}`,
-          `${config.MODERATION_FALLBACK_PROVIDER}:${config.MODERATION_FALLBACK_MODEL}`,
-          'local-fallback',
-        ],
-      },
+      ladder: aiLadder,
+    })
+  );
+  app.use(
+    '/api',
+    createAdminRouter(pool, config, {
+      budget: aiBudget,
+      getWsClientCount,
+      ladder: aiLadder,
     })
   );
 
