@@ -10,7 +10,7 @@ import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
-import { startRetentionJob } from './services/retention.js';
+import { shouldSkipRetention, startRetentionJob } from './services/retention.js';
 import {
   handleBallForOverScoring,
   sweepUnscoredPredictions,
@@ -171,6 +171,7 @@ async function main(): Promise<void> {
   });
 
   demoSimulator.start();
+  demoSimulator.startWatchdog(120_000, 15_000);
 
   // Catch-up prediction sweeper: run once on boot and every 30s (non-overlapping)
   let sweepInFlight = false;
@@ -187,14 +188,22 @@ async function main(): Promise<void> {
   const sweepTimer = setInterval(runSweep, 30_000);
   sweepTimer.unref();
 
-  // Background retention job (small batches, never on hot path)
-  const stopRetention = startRetentionJob(pool, {
-    ballRetention: config.DEMO_BALL_RETENTION,
-    chatRetention: config.CHAT_RETENTION,
-    summaryRetention: config.SUMMARY_RETENTION,
-    batchSize: 500,
-    unscoredGraceMinutes: 60,
-  });
+  // Adaptive background retention job (max 1 batch of RETENTION_BATCH_SIZE per 30s, never on hot path)
+  const stopRetention = startRetentionJob(
+    pool,
+    {
+      ballRetention: config.DEMO_BALL_RETENTION,
+      chatRetention: config.CHAT_RETENTION,
+      summaryRetention: config.SUMMARY_RETENTION,
+      batchSize: config.RETENTION_BATCH_SIZE,
+      unscoredGraceMinutes: 60,
+    },
+    30_000,
+    {
+      shouldSkip: () => shouldSkipRetention(demoSimulator.getHealth()),
+      onBatchState: (active) => demoSimulator.setActivityFlag('retention', active),
+    }
+  );
 
   server.listen(config.PORT, '0.0.0.0', () => {
     logger.info(
@@ -225,6 +234,7 @@ async function main(): Promise<void> {
     clearInterval(memTimer);
     clearInterval(sweepTimer);
     stopRetention();
+    demoSimulator.stopWatchdog();
     demoSimulator.pause();
     await wsHub.close();
     server.close(async () => {

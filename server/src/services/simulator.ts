@@ -26,11 +26,23 @@ export interface SimulatorOptions {
   onBall?: BallListener;
 }
 
+export interface SimulatorHealth {
+  running: boolean;
+  pausedAt: number | null;
+  lastTickDurations: number[];
+  lastTickFailed: boolean;
+}
+
 export class MatchSimulator {
   private cursor: SimulatorCursor | null = null;
   private scoreboard: ScoreboardState | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private keepWarmTimer: ReturnType<typeof setInterval> | null = null;
+  private autoResumeTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private pausedAt: number | null = null;
+  private lastTickDurations: number[] = [];
+  private lastTickFailed = false;
   private nextTickAt = 0;
   private running = false;
   private inFlightPromise: Promise<BallEventPayload> | null = null;
@@ -39,6 +51,7 @@ export class MatchSimulator {
   private readonly rng: Rng;
   private readonly now: () => number;
   private readonly listeners = new Set<BallListener>();
+  private readonly activeFlags = new Set<string>();
 
   constructor(
     private readonly pool: DbPool,
@@ -66,6 +79,20 @@ export class MatchSimulator {
     return this.scoreboard;
   }
 
+  getHealth(): SimulatorHealth {
+    return {
+      running: this.running,
+      pausedAt: this.pausedAt,
+      lastTickDurations: [...this.lastTickDurations],
+      lastTickFailed: this.lastTickFailed,
+    };
+  }
+
+  setActivityFlag(flag: string, active: boolean): void {
+    if (active) this.activeFlags.add(flag);
+    else this.activeFlags.delete(flag);
+  }
+
   async initFromDb(): Promise<void> {
     const balls = await getLatestInningsBalls(this.pool, this.options.matchId);
     this.cursor = deriveCursorFromBalls(balls, this.oversPerInnings);
@@ -90,6 +117,11 @@ export class MatchSimulator {
    * fires immediately (delay = 0) after it finishes — never overlapping.
    */
   start(): void {
+    if (this.autoResumeTimer) {
+      clearTimeout(this.autoResumeTimer);
+      this.autoResumeTimer = null;
+    }
+    this.pausedAt = null;
     if (this.running) return;
     this.running = true;
     this.nextTickAt = this.now() + this.intervalMs;
@@ -102,6 +134,33 @@ export class MatchSimulator {
   }
 
   /**
+   * Watchdog: checks every 15s and restarts the simulator if it has been stopped
+   * for more than `maxPausedMs` (default 2 minutes) for any reason.
+   */
+  startWatchdog(maxPausedMs = 120_000, checkIntervalMs = 15_000): void {
+    if (this.watchdogTimer) return;
+    this.watchdogTimer = setInterval(() => {
+      if (this.running) return;
+      const elapsed = this.pausedAt !== null ? this.now() - this.pausedAt : maxPausedMs + 1;
+      if (elapsed >= maxPausedMs) {
+        logger.warn(
+          { matchId: this.options.matchId, stoppedMs: elapsed },
+          'Simulator watchdog restarting stopped simulator'
+        );
+        this.start();
+      }
+    }, checkIntervalMs);
+    this.watchdogTimer.unref?.();
+  }
+
+  stopWatchdog(): void {
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  /**
    * Sends a lightweight SELECT 1 every 20s so the simulator's DB connection
    * stays warm (shorter than pool idleTimeoutMillis of 60s).
    */
@@ -109,12 +168,18 @@ export class MatchSimulator {
     if (this.keepWarmTimer) return;
     this.keepWarmTimer = setInterval(() => {
       if (!this.running || this.inFlightPromise) return;
-      void this.pool.query('SELECT 1').catch((err) => {
-        logger.debug(
-          { matchId: this.options.matchId, error: sanitizeDbErrorMessage(err) },
-          'Keep-warm ping failed'
-        );
-      });
+      this.setActivityFlag('keepwarm', true);
+      void this.pool
+        .query('SELECT 1')
+        .catch((err) => {
+          logger.debug(
+            { matchId: this.options.matchId, error: sanitizeDbErrorMessage(err) },
+            'Keep-warm ping failed'
+          );
+        })
+        .finally(() => {
+          this.setActivityFlag('keepwarm', false);
+        });
     }, 20_000);
     this.keepWarmTimer.unref?.();
   }
@@ -141,8 +206,9 @@ export class MatchSimulator {
     this.timer.unref?.();
   }
 
-  pause(): void {
+  pause(options?: { autoResumeMs?: number }): void {
     this.running = false;
+    this.pausedAt = this.now();
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -151,7 +217,24 @@ export class MatchSimulator {
       clearInterval(this.keepWarmTimer);
       this.keepWarmTimer = null;
     }
-    logger.info({ matchId: this.options.matchId }, 'Simulator paused');
+    if (this.autoResumeTimer) {
+      clearTimeout(this.autoResumeTimer);
+      this.autoResumeTimer = null;
+    }
+    if (options?.autoResumeMs && options.autoResumeMs > 0) {
+      this.autoResumeTimer = setTimeout(() => {
+        this.autoResumeTimer = null;
+        if (!this.running) {
+          logger.info(
+            { matchId: this.options.matchId, afterMs: options.autoResumeMs },
+            'Auto-resuming paused simulator'
+          );
+          this.start();
+        }
+      }, options.autoResumeMs);
+      this.autoResumeTimer.unref?.();
+    }
+    logger.info({ matchId: this.options.matchId, autoResumeMs: options?.autoResumeMs ?? null }, 'Simulator paused');
   }
 
   /**
@@ -160,8 +243,11 @@ export class MatchSimulator {
    */
   async tick(): Promise<BallEventPayload | null> {
     try {
-      return await this.step();
+      const event = await this.step();
+      this.lastTickFailed = false;
+      return event;
     } catch (err) {
+      this.lastTickFailed = true;
       if (isTransientDbError(err)) {
         logger.warn(
           {
@@ -244,7 +330,23 @@ export class MatchSimulator {
     }
 
     const totalMs = Number((performance.now() - tickStart).toFixed(1));
-    if (totalMs > 1200) {
+    this.lastTickDurations.push(totalMs);
+    if (this.lastTickDurations.length > 3) {
+      this.lastTickDurations.shift();
+    }
+
+    if (totalMs > 2500) {
+      logger.warn(
+        {
+          matchId: this.options.matchId,
+          seq: event.seq,
+          dbMs,
+          totalMs,
+          concurrent: [...this.activeFlags],
+        },
+        'Very slow simulator tick (>2.5s)'
+      );
+    } else if (totalMs > 1200) {
       logger.warn(
         { matchId: this.options.matchId, seq: event.seq, dbMs, totalMs },
         'Slow simulator tick'

@@ -12,7 +12,8 @@ import {
   toBallEventPayload,
 } from '../services/matches.js';
 import type { MatchSimulator } from '../services/simulator.js';
-import { createRequireAuth, createRequireRole } from '../auth/middleware.js';
+import { createRequireAuth, createRequireRole, type AuthenticatedRequest } from '../auth/middleware.js';
+import { SlidingWindowRateLimiter } from '../auth/rateLimit.js';
 
 const simulateSchema = z
   .object({
@@ -30,6 +31,7 @@ export function createMatchesRouter(
   const router = Router();
   const requireAuth = createRequireAuth(config.JWT_SECRET);
   const requireAdmin = createRequireRole(pool, 'admin');
+  const simulateLimiter = new SlidingWindowRateLimiter(1, 1000);
 
   router.get('/matches', async (_req: Request, res: Response, next: NextFunction) => {
     try {
@@ -121,10 +123,21 @@ export function createMatchesRouter(
     '/matches/:id/simulate',
     requireAuth,
     requireAdmin,
-    async (req: Request, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const matchId = String(req.params.id);
         await getMatchRow(pool, matchId);
+
+        const limit = simulateLimiter.check(`sim:${req.auth!.userId}`);
+        if (!limit.allowed) {
+          res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+          res.status(429).json({
+            error: 'rate_limited',
+            message: 'Simulate is limited to 1 request per second per admin.',
+            retryAfterSeconds: limit.retryAfterSeconds,
+          });
+          return;
+        }
 
         const parsed = simulateSchema.safeParse(req.body ?? {});
         if (!parsed.success) {
@@ -149,8 +162,9 @@ export function createMatchesRouter(
           return;
         }
 
-        sim.pause();
-        res.json({ ok: true, action, running: sim.isRunning() });
+        // Public admin safeguard: pause automatically resumes after 60 seconds
+        sim.pause({ autoResumeMs: 60_000 });
+        res.json({ ok: true, action, running: sim.isRunning(), autoResumeSeconds: 60 });
       } catch (err) {
         next(err);
       }

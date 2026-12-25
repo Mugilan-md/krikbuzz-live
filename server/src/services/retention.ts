@@ -15,6 +15,22 @@ export interface RetentionResult {
   ballsDeleted: number;
   chatDeleted: number;
   summariesDeleted: number;
+  durationMs: number;
+}
+
+export interface AdaptiveHealthInput {
+  lastTickDurations: number[];
+  lastTickFailed: boolean;
+}
+
+/**
+ * Adaptive guard: skips a retention cycle if any of the last 3 simulator ticks
+ * took longer than 1200ms or if the last tick failed.
+ */
+export function shouldSkipRetention(health: AdaptiveHealthInput): boolean {
+  if (health.lastTickFailed) return true;
+  const recent = health.lastTickDurations.slice(-3);
+  return recent.some((ms) => ms > 1200);
 }
 
 export interface RetentionCandidates {
@@ -37,7 +53,8 @@ export async function runRetentionBatch(
   pool: DbPool,
   opts: RetentionOptions
 ): Promise<RetentionResult> {
-  const batchSize = Math.min(500, Math.max(1, opts.batchSize ?? 500));
+  const startedAt = performance.now();
+  const batchSize = Math.min(500, Math.max(1, opts.batchSize ?? 200));
   const graceMinutes = opts.unscoredGraceMinutes ?? 60;
   let ballsDeleted = 0;
   let chatDeleted = 0;
@@ -146,7 +163,8 @@ export async function runRetentionBatch(
     }
   }
 
-  return { ballsDeleted, chatDeleted, summariesDeleted };
+  const durationMs = Number((performance.now() - startedAt).toFixed(1));
+  return { ballsDeleted, chatDeleted, summariesDeleted, durationMs };
 }
 
 /**
@@ -228,17 +246,26 @@ export async function countRetentionCandidates(
 export function startRetentionJob(
   pool: DbPool,
   opts: RetentionOptions,
-  intervalMs = 3 * 60_000
+  intervalMs = 30_000,
+  hooks?: {
+    shouldSkip?: () => boolean;
+    onBatchState?: (active: boolean) => void;
+  }
 ): () => void {
   let inFlight = false;
 
   const tick = () => {
     if (inFlight) return;
+    if (hooks?.shouldSkip?.()) {
+      logger.debug('Skipping retention cycle (adaptive guard: slow or failed recent tick)');
+      return;
+    }
     inFlight = true;
+    hooks?.onBatchState?.(true);
     void runRetentionBatch(pool, opts)
       .then((res) => {
         if (res.ballsDeleted > 0 || res.chatDeleted > 0 || res.summariesDeleted > 0) {
-          logger.info(res, 'Retention job pruned old rows');
+          logger.info(res, 'Retention batch completed');
         }
       })
       .catch((err) => {
@@ -248,6 +275,7 @@ export function startRetentionJob(
         );
       })
       .finally(() => {
+        hooks?.onBatchState?.(false);
         inFlight = false;
       });
   };
