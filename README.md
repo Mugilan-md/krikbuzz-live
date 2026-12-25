@@ -19,14 +19,14 @@ npm test                   # runs unit + isolated Postgres integration tests
 
 ---
 
-## Test Logins
+## Test Logins (Public Demo Accounts)
 
-*(Values are supplied separately via the submission form / environment variables — never hardcoded in git.)*
+These are **public demo accounts** intended for judges and reviewers trying out the app. **Never reuse real passwords** on demo accounts. The **admin** role can only control the simulator (`step`, `start`, and `pause` with automatic 60-second resume) and view safe read-only system status metrics — nothing destructive.
 
-| Role | Email | Password | Env Vars |
-| --- | --- | --- | --- |
-| **Demo Fan** | `<provided in submission form>` | `<provided in submission form>` | `DEMO_FAN_EMAIL`, `DEMO_FAN_PASSWORD` (optional auto-upsert on boot, role `fan`) |
-| **Judge Admin** | `<provided in submission form>` | `<provided in submission form>` | `ADMIN_EMAIL`, `ADMIN_PASSWORD` (auto-upsert on boot, role `admin`) |
+| Role | Email | Password |
+| --- | --- | --- |
+| **Judge Admin** | `adminfan26@gmail.com` | `123456789` |
+| **Demo Fan** | `krikbuzz26@gmail.com` | `987654321` |
 
 ---
 
