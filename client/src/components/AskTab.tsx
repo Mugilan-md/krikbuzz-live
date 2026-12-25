@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ApiError, apiAskMatch } from '../lib/api';
 import type { AskResponse, PublicUser } from '../lib/types';
 
@@ -13,6 +13,48 @@ interface AskHistoryItem {
   question: string;
   response: AskResponse;
 }
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+const READ_ALOUD_KEY = 'krikbuzz_ask_read_aloud';
 
 const SUGGESTED_QUESTIONS = [
   'Who is the top scorer?',
@@ -30,6 +72,56 @@ export function AskTab({ matchId, user, onGoAuth }: AskTabProps) {
   const [error, setError] = useState<{ text: string; lastQuestion: string } | null>(null);
   const [history, setHistory] = useState<AskHistoryItem[]>([]);
 
+  // Voice Ask state (hidden gracefully when unsupported)
+  const [speechSupported] = useState(() => Boolean(getSpeechRecognitionCtor()));
+  const [ttsSupported] = useState(
+    () => typeof window !== 'undefined' && 'speechSynthesis' in window
+  );
+  const [listening, setListening] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState('');
+  const [readAloud, setReadAloud] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(READ_ALOUD_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const cancelledVoiceRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.abort();
+      } catch {}
+    };
+  }, []);
+
+  const toggleReadAloud = () => {
+    setReadAloud((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(READ_ALOUD_KEY, String(next));
+      } catch {}
+      if (!next && ttsSupported) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {}
+      }
+      return next;
+    });
+  };
+
+  const speakAnswer = (text: string) => {
+    if (!readAloud || !ttsSupported) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'en-IN';
+      window.speechSynthesis.speak(utter);
+    } catch {}
+  };
+
   const submitQuestion = async (raw: string) => {
     const q = raw.trim();
     if (!user || loading || q.length === 0 || q.length > MAX_LEN) return;
@@ -40,6 +132,7 @@ export function AskTab({ matchId, user, onGoAuth }: AskTabProps) {
       const res = await apiAskMatch(matchId, q);
       setHistory((prev) => [{ id: Date.now(), question: q, response: res }, ...prev]);
       setQuestion('');
+      speakAnswer(res.answer);
     } catch (err) {
       setError({
         text: err instanceof ApiError ? err.message : 'Unable to answer right now. Please retry.',
@@ -47,6 +140,86 @@ export function AskTab({ matchId, user, onGoAuth }: AskTabProps) {
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const stopVoice = (cancel = false) => {
+    cancelledVoiceRef.current = cancel;
+    try {
+      if (cancel) recognitionRef.current?.abort();
+      else recognitionRef.current?.stop();
+    } catch {}
+    setListening(false);
+    if (cancel) setVoiceStatus('Voice input cancelled.');
+  };
+
+  const startVoice = () => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setVoiceStatus('Voice input is not supported in this browser.');
+      return;
+    }
+    if (listening) {
+      stopVoice(false);
+      return;
+    }
+
+    cancelledVoiceRef.current = false;
+    setVoiceStatus('Listening… speak your question.');
+    const rec = new Ctor();
+    rec.lang = 'en-IN';
+    rec.interimResults = true;
+    rec.continuous = false;
+
+    let finalTranscript = '';
+
+    rec.onresult = (ev) => {
+      let interim = '';
+      for (let i = 0; i < ev.results.length; i += 1) {
+        const res = ev.results[i];
+        if (!res) continue;
+        const text = res[0]?.transcript ?? '';
+        if (res.isFinal) finalTranscript += text;
+        else interim += text;
+      }
+      const combined = (finalTranscript || interim).trim().slice(0, MAX_LEN);
+      setQuestion(combined);
+      if (finalTranscript && !cancelledVoiceRef.current) {
+        setVoiceStatus('Question captured. Asking…');
+        setListening(false);
+        void submitQuestion(finalTranscript);
+      }
+    };
+
+    rec.onerror = (ev) => {
+      if (ev.error === 'language-not-supported' && rec.lang === 'en-IN') {
+        rec.lang = 'en-US';
+        try {
+          rec.start();
+          return;
+        } catch {}
+      }
+      setListening(false);
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        setVoiceStatus('Microphone permission denied. Please allow access or type your question.');
+      } else if (ev.error === 'no-speech') {
+        setVoiceStatus('No speech detected. Please try again.');
+      } else {
+        setVoiceStatus('Voice input error. Please try typing your question.');
+      }
+    };
+
+    rec.onend = () => {
+      setListening(false);
+    };
+
+    recognitionRef.current = rec;
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+      setVoiceStatus('Could not start microphone.');
     }
   };
 
@@ -86,18 +259,35 @@ export function AskTab({ matchId, user, onGoAuth }: AskTabProps) {
         aria-label="Ask the match"
         className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-5"
       >
-        <div className="flex flex-wrap gap-2">
-          {SUGGESTED_QUESTIONS.map((chip) => (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-2">
+            {SUGGESTED_QUESTIONS.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                disabled={loading}
+                onClick={() => void submitQuestion(chip)}
+                className="inline-flex min-h-[38px] items-center rounded-full border border-slate-200 bg-slate-50 px-3.5 text-xs font-semibold text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-emerald-600 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+
+          {ttsSupported && (
             <button
-              key={chip}
               type="button"
-              disabled={loading}
-              onClick={() => void submitQuestion(chip)}
-              className="inline-flex min-h-[38px] items-center rounded-full border border-slate-200 bg-slate-50 px-3.5 text-xs font-semibold text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-emerald-600 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300"
+              aria-pressed={readAloud}
+              onClick={toggleReadAloud}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3 text-xs font-semibold ${
+                readAloud
+                  ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+              }`}
             >
-              {chip}
+              <span>Read answer aloud: {readAloud ? 'On' : 'Off'}</span>
             </button>
-          ))}
+          )}
         </div>
 
         <div className="mt-4 flex items-center gap-2">
@@ -120,6 +310,36 @@ export function AskTab({ matchId, user, onGoAuth }: AskTabProps) {
             </span>
           </div>
 
+          {speechSupported && (
+            <button
+              type="button"
+              onClick={startVoice}
+              aria-label={listening ? 'Stop voice input' : 'Ask with voice'}
+              aria-pressed={listening}
+              className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                listening
+                  ? 'border-rose-600 bg-rose-600 text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+              }`}
+            >
+              <svg aria-hidden="true" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" />
+              </svg>
+            </button>
+          )}
+
+          {listening && (
+            <button
+              type="button"
+              onClick={() => stopVoice(true)}
+              aria-label="Cancel voice input"
+              className="inline-flex min-h-[44px] shrink-0 items-center rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200"
+            >
+              Cancel
+            </button>
+          )}
+
           <button
             type="button"
             disabled={loading || question.trim().length === 0}
@@ -129,6 +349,10 @@ export function AskTab({ matchId, user, onGoAuth }: AskTabProps) {
             {loading ? 'Asking…' : 'Ask'}
           </button>
         </div>
+
+        <p role="status" aria-live="polite" className="mt-2 min-h-[1rem] text-xs font-medium text-slate-600 dark:text-slate-400">
+          {voiceStatus}
+        </p>
 
         {error && (
           <div

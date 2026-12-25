@@ -20,6 +20,8 @@ import { LeaderboardTab } from '../components/LeaderboardTab';
 import { PredictTab } from '../components/PredictTab';
 import { ScoreboardHeader } from '../components/ScoreboardHeader';
 import { SimulatorPanel } from '../components/SimulatorPanel';
+import { WicketAlertsToggle } from '../components/WicketAlertsToggle';
+import { recordCachedScorecardTime } from '../components/OfflineBanner';
 import { ErrorState, FeedSkeleton, ScoreboardSkeleton } from '../components/States';
 
 interface MatchCentreViewProps {
@@ -85,6 +87,7 @@ export function MatchCentreView({
           : ballsRes.balls;
       setMatchState(stateRes);
       setBalls(trimmed);
+      recordCachedScorecardTime();
       const latestWithNonStriker = [...trimmed].reverse().find((b) => Boolean(b.nonStriker));
       setNonStriker(stateRes.nonStriker ?? latestWithNonStriker?.nonStriker ?? null);
       const highestSeq = trimmed.reduce((acc, b) => Math.max(acc, b.seq), stateRes.lastSeq);
@@ -314,6 +317,8 @@ export function MatchCentreView({
         thisOverBalls={thisOverBalls}
         connectionState={connectionState}
       />
+
+      <WicketAlertsToggle matchId={matchId} />
 
       {user?.role === 'admin' && (
         <div className="space-y-3">
