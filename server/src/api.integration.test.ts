@@ -168,6 +168,9 @@ describe.skipIf(!canRunDbTests)('Phase 1 API contract tests (isolated Postgres)'
     expect(step1.body.ball.nonStriker).toBeTruthy();
     expect(step1.body.ball.batter).not.toBe(step1.body.ball.nonStriker);
 
+    // Respect the 1 req/s per-admin simulate rate limit
+    await new Promise((r) => setTimeout(r, 1100));
+
     const step2 = await request(app)
       .post(`/api/matches/${testMatchId}/simulate`)
       .set('Authorization', `Bearer ${adminLogin.body.token}`)
