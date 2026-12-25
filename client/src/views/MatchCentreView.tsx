@@ -9,6 +9,7 @@ import {
 } from '../hooks/useMatchSocket';
 import { ApiError, apiGetMatchBalls, apiGetMatchState, apiGetSummary } from '../lib/api';
 import type { ChatMessage, InningsSummary, LeaderboardEntry, MatchStateResponse, MatchTab, PublicUser } from '../lib/types';
+import { AdminStatusCard } from '../components/AdminStatusCard';
 import { AskTab } from '../components/AskTab';
 import { BallFeed } from '../components/BallFeed';
 import { MatchTabBar } from '../components/BottomNav';
@@ -58,6 +59,16 @@ export function MatchCentreView({
   const prevConnRef = useRef<ConnectionState | null>(null);
 
   const lastAnnouncedAtRef = useRef<number>(0);
+  const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const didMountTabRef = useRef(false);
+
+  useEffect(() => {
+    if (!didMountTabRef.current) {
+      didMountTabRef.current = true;
+      return;
+    }
+    panelHeadingRef.current?.focus();
+  }, [activeTab]);
 
   const loadInitial = useCallback(async () => {
     setLoading(true);
@@ -305,18 +316,40 @@ export function MatchCentreView({
       />
 
       {user?.role === 'admin' && (
-        <SimulatorPanel
-          matchId={matchId}
-          initialRunning={matchState.simulatorRunning}
-          onStatusChange={(running) =>
-            setMatchState((prev) => (prev ? { ...prev, simulatorRunning: running } : prev))
-          }
-        />
+        <div className="space-y-3">
+          <SimulatorPanel
+            matchId={matchId}
+            initialRunning={matchState.simulatorRunning}
+            onStatusChange={(running) =>
+              setMatchState((prev) => (prev ? { ...prev, simulatorRunning: running } : prev))
+            }
+          />
+          <AdminStatusCard />
+        </div>
       )}
 
       <MatchTabBar activeTab={activeTab} onChange={setActiveTab} />
 
-      <div role="tabpanel" aria-label={`${activeTab} panel`}>
+      <div
+        id={`panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`tab-${activeTab}`}
+      >
+        <h2
+          ref={panelHeadingRef}
+          tabIndex={-1}
+          className="sr-only focus:not-sr-only focus:mb-2 focus:text-sm focus:font-semibold focus:outline-none"
+        >
+          {activeTab === 'live'
+            ? 'Live ball-by-ball commentary'
+            : activeTab === 'predict'
+              ? 'Predict the next over'
+              : activeTab === 'board'
+                ? 'Leaderboard'
+                : activeTab === 'chat'
+                  ? 'Fan chat'
+                  : 'Ask the match'}
+        </h2>
         {activeTab === 'live' && (
           <div className="space-y-4">
             {latestSummary && <InningsSummaryCard summary={latestSummary} />}

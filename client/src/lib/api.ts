@@ -72,10 +72,22 @@ async function apiFetch<T>(
         : retryHeader && Number.isFinite(Number(retryHeader))
           ? Number(retryHeader)
           : undefined;
+
+    if (res.status === 401 && authToken && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('krikbuzz:unauthorized'));
+    }
+
+    const fallbackMsg =
+      res.status === 429
+        ? `Too many requests. Please wait ${retrySec ?? 10} seconds and try again.`
+        : res.status === 503
+          ? 'Service temporarily unavailable. Please retry in a moment.'
+          : `Request failed (${res.status})`;
+
     throw new ApiError(
       res.status,
       errObj?.error ?? 'request_failed',
-      errObj?.message ?? `Request failed (${res.status})`,
+      errObj?.message ?? fallbackMsg,
       retrySec
     );
   }
@@ -202,4 +214,29 @@ export function apiGetSummary(
   return apiFetch<{ summary: InningsSummary | null }>(
     `/api/matches/${encodeURIComponent(matchId)}/summary${qs}`
   );
+}
+
+export interface AdminStatusResponse {
+  uptimeSeconds: number;
+  memory: { heapUsedMB: number; heapTotalMB: number; rssMB: number };
+  wsClients: number;
+  demo: { ballsRetained: number; oldestSeq: number | null; lastSeq: number; chatRows: number };
+  retention: { ballRetention: number; chatRetention: number; summaryRetention: number };
+  ai: {
+    ladder: { commentary: string[]; planner: string[]; moderation: string[] };
+    providers: Array<{
+      id: string;
+      rpdUsed: number;
+      rpdLimit: number;
+      rpdCommentaryCap: number;
+      commentaryUsedToday: number;
+      disabledUntil: string | null;
+      disabledReason: string | null;
+      lastError: string | null;
+    }>;
+  };
+}
+
+export function apiGetAdminStatus(): Promise<AdminStatusResponse> {
+  return apiFetch<AdminStatusResponse>('/api/admin/status');
 }
