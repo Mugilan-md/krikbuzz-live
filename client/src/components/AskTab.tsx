@@ -175,7 +175,7 @@ export function AskTab({ matchId, user, onGoAuth }: AskTabProps) {
                 </p>
                 {!isRefusal && (
                   <p className="mt-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Scope: {item.response.scope} · {item.response.ballCount.toLocaleString()} balls
+                    Scope: {item.response.scope ?? 'stored data'} · {(item.response.ballCount ?? 0).toLocaleString()} balls
                   </p>
                 )}
               </article>
