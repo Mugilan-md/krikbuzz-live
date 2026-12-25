@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AppHeader } from './components/AppHeader';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineBanner } from './components/OfflineBanner';
+import { PwaUpdateToast } from './components/PwaUpdateToast';
 import type { ConnectionState } from './hooks/useMatchSocket';
 import { apiGetMe } from './lib/api';
 import { clearStoredToken, getStoredToken } from './lib/auth';
@@ -173,6 +174,7 @@ export function App() {
             </section>
           )}
         </main>
+        <PwaUpdateToast />
       </div>
     </ErrorBoundary>
   );
