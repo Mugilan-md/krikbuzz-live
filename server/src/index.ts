@@ -230,6 +230,7 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'Shutting down');
     clearInterval(memTimer);
     clearInterval(sweepTimer);
+    retentionScheduler.close();
     demoSimulator.stopWatchdog();
     demoSimulator.pause();
     await wsHub.close();

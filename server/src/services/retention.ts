@@ -1,4 +1,4 @@
-import type { DbPool } from '../db/pool.js';
+import type { DbClient, DbPool } from '../db/pool.js';
 import { getErrorCode, sanitizeDbErrorMessage } from '../db/pool.js';
 import { logger } from '../logger.js';
 
@@ -45,9 +45,92 @@ export function shouldSkipRetention(health: AdaptiveHealthInput): boolean {
   return recent.some((ms) => ms > 1200);
 }
 
+const BALLS_RETENTION_CTE = `
+WITH cutoff AS (
+  SELECT seq AS cutoff_seq
+  FROM balls
+  WHERE match_id = $1
+  ORDER BY seq DESC
+  OFFSET $2
+  LIMIT 1
+),
+doomed AS (
+  SELECT b.match_id, b.seq
+  FROM balls b, cutoff c
+  WHERE b.match_id = $1
+    AND b.seq < c.cutoff_seq
+    AND (
+      b.created_at < NOW() - ($4::int * INTERVAL '1 minute')
+      OR NOT EXISTS (
+        SELECT 1 FROM predictions p
+        WHERE p.match_id = b.match_id
+          AND p.innings = b.innings
+          AND p.over = b.over
+          AND p.scored = FALSE
+      )
+    )
+  ORDER BY b.seq ASC
+  LIMIT $3
+),
+deleted AS (
+  DELETE FROM balls b
+  USING doomed d
+  WHERE b.match_id = d.match_id AND b.seq = d.seq
+  RETURNING 1
+)
+SELECT COUNT(*)::int AS cnt FROM deleted`;
+
+const CHAT_RETENTION_CTE = `
+WITH cutoff AS (
+  SELECT created_at, id
+  FROM chat_messages
+  WHERE match_id = $1
+  ORDER BY created_at DESC, id DESC
+  OFFSET $2
+  LIMIT 1
+),
+doomed AS (
+  SELECT cm.id
+  FROM chat_messages cm, cutoff c
+  WHERE cm.match_id = $1
+    AND (cm.created_at < c.created_at OR (cm.created_at = c.created_at AND cm.id < c.id))
+  ORDER BY cm.created_at ASC, cm.id ASC
+  LIMIT $3
+),
+deleted AS (
+  DELETE FROM chat_messages
+  WHERE id IN (SELECT id FROM doomed)
+  RETURNING 1
+)
+SELECT COUNT(*)::int AS cnt FROM deleted`;
+
+const SUMMARY_RETENTION_CTE = `
+WITH cutoff AS (
+  SELECT innings
+  FROM innings_summaries
+  WHERE match_id = $1
+  ORDER BY innings DESC
+  OFFSET $2
+  LIMIT 1
+),
+doomed AS (
+  SELECT s.match_id, s.innings
+  FROM innings_summaries s, cutoff c
+  WHERE s.match_id = $1 AND s.innings < c.innings
+  ORDER BY s.innings ASC
+  LIMIT $3
+),
+deleted AS (
+  DELETE FROM innings_summaries s
+  USING doomed d
+  WHERE s.match_id = d.match_id AND s.innings = d.innings
+  RETURNING 1
+)
+SELECT COUNT(*)::int AS cnt FROM deleted`;
+
 /**
- * Deletes at most ONE small batch per match (kept for backwards compatibility with
- * direct tests). Never touches `matches.last_seq` or reuses `seq`.
+ * Deletes at most ONE small batch per match using single-CTE statements.
+ * Kept for backwards compatibility with direct integration tests.
  */
 export async function runRetentionBatch(
   pool: DbPool,
@@ -68,97 +151,27 @@ export async function runRetentionBatch(
     : await pool.query<{ id: string }>('SELECT id FROM matches ORDER BY id ASC');
 
   for (const m of matches) {
-    const { rows: cutoffRows } = await pool.query<{ cutoff_seq: number | null }>(
-      `SELECT seq AS cutoff_seq
-       FROM balls
-       WHERE match_id = $1
-       ORDER BY seq DESC
-       OFFSET $2
-       LIMIT 1`,
-      [m.id, opts.ballRetention - 1]
-    );
-    const cutoffSeq = cutoffRows[0]?.cutoff_seq;
-    if (cutoffSeq !== undefined && cutoffSeq !== null) {
-      const delBalls = await pool.query(
-        `WITH doomed AS (
-           SELECT b.match_id, b.seq
-           FROM balls b
-           WHERE b.match_id = $1
-             AND b.seq < $2
-             AND (
-               b.created_at < NOW() - ($4::int * INTERVAL '1 minute')
-               OR NOT EXISTS (
-                 SELECT 1 FROM predictions p
-                 WHERE p.match_id = b.match_id
-                   AND p.innings = b.innings
-                   AND p.over = b.over
-                   AND p.scored = FALSE
-               )
-             )
-           ORDER BY b.seq ASC
-           LIMIT $3
-         )
-         DELETE FROM balls b
-         USING doomed d
-         WHERE b.match_id = d.match_id AND b.seq = d.seq`,
-        [m.id, cutoffSeq, batchSize, graceMinutes]
-      );
-      ballsDeleted += delBalls.rowCount ?? 0;
-    }
+    const bRes = await pool.query<{ cnt: number }>(BALLS_RETENTION_CTE, [
+      m.id,
+      opts.ballRetention - 1,
+      batchSize,
+      graceMinutes,
+    ]);
+    ballsDeleted += Number(bRes.rows[0]?.cnt ?? 0);
 
-    const { rows: chatCutoffRows } = await pool.query<{ created_at: Date | string; id: string }>(
-      `SELECT created_at, id
-       FROM chat_messages
-       WHERE match_id = $1
-       ORDER BY created_at DESC, id DESC
-       OFFSET $2
-       LIMIT 1`,
-      [m.id, opts.chatRetention - 1]
-    );
-    const chatCutoff = chatCutoffRows[0];
-    if (chatCutoff) {
-      const delChat = await pool.query(
-        `WITH doomed AS (
-           SELECT id
-           FROM chat_messages
-           WHERE match_id = $1
-             AND (created_at < $2 OR (created_at = $2 AND id < $3))
-           ORDER BY created_at ASC, id ASC
-           LIMIT $4
-         )
-         DELETE FROM chat_messages
-         WHERE id IN (SELECT id FROM doomed)`,
-        [m.id, chatCutoff.created_at, chatCutoff.id, batchSize]
-      );
-      chatDeleted += delChat.rowCount ?? 0;
-    }
+    const cRes = await pool.query<{ cnt: number }>(CHAT_RETENTION_CTE, [
+      m.id,
+      opts.chatRetention - 1,
+      batchSize,
+    ]);
+    chatDeleted += Number(cRes.rows[0]?.cnt ?? 0);
 
-    const { rows: sumCutoffRows } = await pool.query<{ innings: number }>(
-      `SELECT innings
-       FROM innings_summaries
-       WHERE match_id = $1
-       ORDER BY innings DESC
-       OFFSET $2
-       LIMIT 1`,
-      [m.id, opts.summaryRetention - 1]
-    );
-    const sumCutoff = sumCutoffRows[0]?.innings;
-    if (sumCutoff !== undefined) {
-      const delSum = await pool.query(
-        `WITH doomed AS (
-           SELECT match_id, innings
-           FROM innings_summaries
-           WHERE match_id = $1 AND innings < $2
-           ORDER BY innings ASC
-           LIMIT $3
-         )
-         DELETE FROM innings_summaries s
-         USING doomed d
-         WHERE s.match_id = d.match_id AND s.innings = d.innings`,
-        [m.id, sumCutoff, batchSize]
-      );
-      summariesDeleted += delSum.rowCount ?? 0;
-    }
+    const sRes = await pool.query<{ cnt: number }>(SUMMARY_RETENTION_CTE, [
+      m.id,
+      opts.summaryRetention - 1,
+      batchSize,
+    ]);
+    summariesDeleted += Number(sRes.rows[0]?.cnt ?? 0);
   }
 
   const durationMs = Number((performance.now() - startedAt).toFixed(1));
@@ -173,17 +186,19 @@ export interface RetentionSchedulerOptions extends RetentionOptions {
 }
 
 /**
- * Sequential retention scheduler meant to be invoked INSIDE the simulator loop
- * strictly AFTER a ball commit & broadcast completes.
- * - Never overlaps a simulator tick.
+ * Sequential ONE-round-trip retention scheduler meant to run strictly AFTER
+ * a ball commit & broadcast completes inside the simulator loop.
+ * - Uses a dedicated connection (separate from the simulator's query path) with
+ *   session-level `SET statement_timeout = 800` applied ONCE on connect.
+ * - Each batch executes as a SINGLE CTE statement (no BEGIN/COMMIT/SET LOCAL).
  * - Runs at most ONE table slot per call (balls OR chat OR summaries).
- * - Uses `SET LOCAL statement_timeout = 800` inside a transaction.
- * - Backs off for 5 minutes on any timeout or error.
+ * - Backs off for 5 minutes on any timeout or error and resets the client.
  */
 export class SequentialRetentionScheduler {
   private lastRunAt = 0;
   private backoffUntil = 0;
   private nextSlot: 'balls' | 'chat' | 'summaries' = 'balls';
+  private dedicatedClient: DbClient | null = null;
   private readonly intervalMs: number;
   private readonly backoffMs: number;
   private readonly statementTimeoutMs: number;
@@ -197,7 +212,7 @@ export class SequentialRetentionScheduler {
   ) {
     this.intervalMs = opts.intervalMs ?? 30_000;
     this.backoffMs = opts.backoffMs ?? 5 * 60_000;
-    this.statementTimeoutMs = opts.statementTimeoutMs ?? 800;
+    this.statementTimeoutMs = Math.max(100, Math.floor(opts.statementTimeoutMs ?? 800));
     this.batchSize = Math.min(200, Math.max(1, opts.batchSize ?? 150));
     this.graceMinutes = opts.unscoredGraceMinutes ?? 60;
     this.now = opts.now ?? (() => Date.now());
@@ -205,6 +220,30 @@ export class SequentialRetentionScheduler {
 
   isBackedOff(): boolean {
     return this.now() < this.backoffUntil;
+  }
+
+  private async ensureClient(): Promise<DbClient> {
+    if (this.dedicatedClient) return this.dedicatedClient;
+    const client = await this.pool.connect();
+    client.on?.('error', () => {
+      this.releaseClient(true);
+    });
+    await client.query(`SET statement_timeout = ${this.statementTimeoutMs}`);
+    this.dedicatedClient = client;
+    return client;
+  }
+
+  private releaseClient(destroy = false): void {
+    const c = this.dedicatedClient;
+    this.dedicatedClient = null;
+    if (!c) return;
+    try {
+      c.release(destroy ? true : undefined);
+    } catch {}
+  }
+
+  close(): void {
+    this.releaseClient(false);
   }
 
   async maybeRun(matchId: string, health: AdaptiveHealthInput): Promise<RetentionResult> {
@@ -224,120 +263,43 @@ export class SequentialRetentionScheduler {
     this.lastRunAt = ts;
 
     const startedAt = performance.now();
-    const client = await this.pool.connect();
     try {
-      await client.query('BEGIN');
-      await client.query(`SET LOCAL statement_timeout = ${Math.max(100, Math.floor(this.statementTimeoutMs))}`);
-
+      const client = await this.ensureClient();
       let ballsDeleted = 0;
       let chatDeleted = 0;
       let summariesDeleted = 0;
 
       if (slot === 'balls') {
-        const { rows: cutoffRows } = await client.query<{ cutoff_seq: number | null }>(
-          `SELECT seq AS cutoff_seq
-           FROM balls
-           WHERE match_id = $1
-           ORDER BY seq DESC
-           OFFSET $2
-           LIMIT 1`,
-          [matchId, this.opts.ballRetention - 1]
-        );
-        const cutoffSeq = cutoffRows[0]?.cutoff_seq;
-        if (cutoffSeq !== undefined && cutoffSeq !== null) {
-          // Delete oldest rows by (match_id, seq) index range below retention cutoff
-          const del = await client.query(
-            `WITH doomed AS (
-               SELECT b.match_id, b.seq
-               FROM balls b
-               WHERE b.match_id = $1
-                 AND b.seq < $2
-                 AND (
-                   b.created_at < NOW() - ($4::int * INTERVAL '1 minute')
-                   OR NOT EXISTS (
-                     SELECT 1 FROM predictions p
-                     WHERE p.match_id = b.match_id
-                       AND p.innings = b.innings
-                       AND p.over = b.over
-                       AND p.scored = FALSE
-                   )
-                 )
-               ORDER BY b.seq ASC
-               LIMIT $3
-             )
-             DELETE FROM balls b
-             USING doomed d
-             WHERE b.match_id = d.match_id AND b.seq = d.seq`,
-            [matchId, cutoffSeq, this.batchSize, this.graceMinutes]
-          );
-          ballsDeleted = del.rowCount ?? 0;
-        }
+        const res = await client.query<{ cnt: number }>(BALLS_RETENTION_CTE, [
+          matchId,
+          this.opts.ballRetention - 1,
+          this.batchSize,
+          this.graceMinutes,
+        ]);
+        ballsDeleted = Number(res.rows[0]?.cnt ?? 0);
       } else if (slot === 'chat') {
-        const { rows: chatCutoffRows } = await client.query<{ created_at: Date | string; id: string }>(
-          `SELECT created_at, id
-           FROM chat_messages
-           WHERE match_id = $1
-           ORDER BY created_at DESC, id DESC
-           OFFSET $2
-           LIMIT 1`,
-          [matchId, this.opts.chatRetention - 1]
-        );
-        const chatCutoff = chatCutoffRows[0];
-        if (chatCutoff) {
-          const del = await client.query(
-            `WITH doomed AS (
-               SELECT id
-               FROM chat_messages
-               WHERE match_id = $1
-                 AND (created_at < $2 OR (created_at = $2 AND id < $3))
-               ORDER BY created_at ASC, id ASC
-               LIMIT $4
-             )
-             DELETE FROM chat_messages
-             WHERE id IN (SELECT id FROM doomed)`,
-            [matchId, chatCutoff.created_at, chatCutoff.id, this.batchSize]
-          );
-          chatDeleted = del.rowCount ?? 0;
-        }
+        const res = await client.query<{ cnt: number }>(CHAT_RETENTION_CTE, [
+          matchId,
+          this.opts.chatRetention - 1,
+          this.batchSize,
+        ]);
+        chatDeleted = Number(res.rows[0]?.cnt ?? 0);
       } else {
-        const { rows: sumCutoffRows } = await client.query<{ innings: number }>(
-          `SELECT innings
-           FROM innings_summaries
-           WHERE match_id = $1
-           ORDER BY innings DESC
-           OFFSET $2
-           LIMIT 1`,
-          [matchId, this.opts.summaryRetention - 1]
-        );
-        const sumCutoff = sumCutoffRows[0]?.innings;
-        if (sumCutoff !== undefined) {
-          const del = await client.query(
-            `WITH doomed AS (
-               SELECT match_id, innings
-               FROM innings_summaries
-               WHERE match_id = $1 AND innings < $2
-               ORDER BY innings ASC
-               LIMIT $3
-             )
-             DELETE FROM innings_summaries s
-             USING doomed d
-             WHERE s.match_id = d.match_id AND s.innings = d.innings`,
-            [matchId, sumCutoff, this.batchSize]
-          );
-          summariesDeleted = del.rowCount ?? 0;
-        }
+        const res = await client.query<{ cnt: number }>(SUMMARY_RETENTION_CTE, [
+          matchId,
+          this.opts.summaryRetention - 1,
+          this.batchSize,
+        ]);
+        summariesDeleted = Number(res.rows[0]?.cnt ?? 0);
       }
 
-      await client.query('COMMIT');
       const durationMs = Number((performance.now() - startedAt).toFixed(1));
       if (ballsDeleted > 0 || chatDeleted > 0 || summariesDeleted > 0) {
         logger.info({ matchId, slot, ballsDeleted, chatDeleted, summariesDeleted, durationMs }, 'Sequential retention batch completed');
       }
       return { ballsDeleted, chatDeleted, summariesDeleted, durationMs, slot };
     } catch (err) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {}
+      this.releaseClient(true);
       this.backoffUntil = this.now() + this.backoffMs;
       const durationMs = Number((performance.now() - startedAt).toFixed(1));
       logger.warn(
@@ -352,8 +314,6 @@ export class SequentialRetentionScheduler {
         'Retention batch timed out or failed; backing off for 5 minutes'
       );
       return { ballsDeleted: 0, chatDeleted: 0, summariesDeleted: 0, durationMs, slot, skippedReason: 'error_backoff' };
-    } finally {
-      client.release();
     }
   }
 }

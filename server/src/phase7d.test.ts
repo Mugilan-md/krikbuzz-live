@@ -8,7 +8,7 @@ import { SequentialRetentionScheduler } from './services/retention.js';
 import { MatchSimulator } from './services/simulator.js';
 
 describe('Phase 7D SequentialRetentionScheduler unit tests', () => {
-  it('backs off for 5 minutes on timeout/error and never runs two tables in one slot', async () => {
+  it('sets session statement_timeout once, runs single-CTE batches (1 round trip), and backs off 5m on error', async () => {
     let now = 1_000_000;
     const executedSql: string[] = [];
     let shouldFail = false;
@@ -21,9 +21,10 @@ describe('Phase 7D SequentialRetentionScheduler unit tests', () => {
           err.code = '57014';
           throw err;
         }
-        if (sql.includes('OFFSET')) return { rows: [{ cutoff_seq: 100 }] };
-        return { rows: [], rowCount: 5 };
+        if (sql.includes('DELETE FROM')) return { rows: [{ cnt: 5 }], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
       },
+      on: () => {},
       release: () => {},
     };
     const mockPool = {
@@ -41,17 +42,19 @@ describe('Phase 7D SequentialRetentionScheduler unit tests', () => {
       now: () => now,
     });
 
-    // Slot 1: balls only (with SET LOCAL statement_timeout = 800)
+    // Slot 1: sets session statement_timeout ONCE, executes 1 CTE statement (no BEGIN/COMMIT/SET LOCAL)
     const r1 = await sched.maybeRun('demo', { lastTickDurations: [100], lastTickFailed: false });
     expect(r1.slot).toBe('balls');
-    expect(executedSql.some((s) => s.includes('SET LOCAL statement_timeout = 800'))).toBe(true);
+    expect(r1.ballsDeleted).toBe(5);
+    expect(executedSql.filter((s) => s.includes('SET statement_timeout = 800')).length).toBe(1);
+    expect(executedSql.some((s) => /\b(BEGIN|COMMIT|SET LOCAL)\b/.test(s))).toBe(false);
     expect(executedSql.filter((s) => s.includes('DELETE FROM')).length).toBe(1);
 
     // Too soon (< 30s) -> skipped
     const rEarly = await sched.maybeRun('demo', { lastTickDurations: [100], lastTickFailed: false });
     expect(rEarly.skippedReason).toBe('interval');
 
-    // Slot 2 after 30s: triggers timeout -> backs off for 5 minutes
+    // Slot 2 after 30s: triggers timeout -> backs off for 5 minutes and reconnects cleanly later
     now += 31_000;
     shouldFail = true;
     const rFail = await sched.maybeRun('demo', { lastTickDurations: [100], lastTickFailed: false });
@@ -63,12 +66,14 @@ describe('Phase 7D SequentialRetentionScheduler unit tests', () => {
     const rBackoff = await sched.maybeRun('demo', { lastTickDurations: [100], lastTickFailed: false });
     expect(rBackoff.skippedReason).toBe('backoff');
 
-    // After 5 minutes: resumes cleanly on the next slot
+    // After 5 minutes: resumes cleanly on the next slot (re-applies session timeout on new client)
     now += 4 * 60_000;
     shouldFail = false;
     const rResume = await sched.maybeRun('demo', { lastTickDurations: [100], lastTickFailed: false });
     expect(rResume.skippedReason).toBeUndefined();
     expect(rResume.slot).toBe('summaries');
+    expect(executedSql.filter((s) => s.includes('SET statement_timeout = 800')).length).toBe(2);
+    sched.close();
   });
 
   it('never runs retention hook while a simulator tick is in flight', async () => {
@@ -203,6 +208,7 @@ describe.skipIf(!canRun)('Phase 7D retention keeps newest N balls (isolated)', (
     const res = await sched.maybeRun(testMatchId, { lastTickDurations: [100], lastTickFailed: false });
     expect(res.slot).toBe('balls');
     expect(res.ballsDeleted).toBe(5);
+    sched.close();
 
     const { rows } = await pool.query<{ cnt: string; min_seq: number; max_seq: number }>(
       'SELECT COUNT(*)::text AS cnt, MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM balls WHERE match_id = $1',
