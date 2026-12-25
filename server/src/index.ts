@@ -10,7 +10,7 @@ import { runMigrations } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
-import { shouldSkipRetention, startRetentionJob } from './services/retention.js';
+import { SequentialRetentionScheduler } from './services/retention.js';
 import {
   handleBallForOverScoring,
   sweepUnscoredPredictions,
@@ -58,10 +58,24 @@ async function main(): Promise<void> {
   await runMigrations(pool);
   await seedDatabase(pool, config);
 
+  const retentionScheduler = new SequentialRetentionScheduler(pool, {
+    ballRetention: config.DEMO_BALL_RETENTION,
+    chatRetention: config.CHAT_RETENTION,
+    summaryRetention: config.SUMMARY_RETENTION,
+    batchSize: config.RETENTION_BATCH_SIZE,
+    unscoredGraceMinutes: 60,
+    intervalMs: 30_000,
+    backoffMs: 5 * 60_000,
+    statementTimeoutMs: 800,
+  });
+
   const demoSimulator = new MatchSimulator(pool, {
     matchId: DEMO_MATCH.id,
     intervalMs: config.SIM_INTERVAL_MS,
     oversPerInnings: config.SIM_OVERS_PER_INNINGS,
+    afterBroadcastHook: async (health) => {
+      await retentionScheduler.maybeRun(DEMO_MATCH.id, health);
+    },
   });
   await demoSimulator.initFromDb();
 
@@ -188,23 +202,6 @@ async function main(): Promise<void> {
   const sweepTimer = setInterval(runSweep, 30_000);
   sweepTimer.unref();
 
-  // Adaptive background retention job (max 1 batch of RETENTION_BATCH_SIZE per 30s, never on hot path)
-  const stopRetention = startRetentionJob(
-    pool,
-    {
-      ballRetention: config.DEMO_BALL_RETENTION,
-      chatRetention: config.CHAT_RETENTION,
-      summaryRetention: config.SUMMARY_RETENTION,
-      batchSize: config.RETENTION_BATCH_SIZE,
-      unscoredGraceMinutes: 60,
-    },
-    30_000,
-    {
-      shouldSkip: () => shouldSkipRetention(demoSimulator.getHealth()),
-      onBatchState: (active) => demoSimulator.setActivityFlag('retention', active),
-    }
-  );
-
   server.listen(config.PORT, '0.0.0.0', () => {
     logger.info(
       { host: '0.0.0.0', port: config.PORT, env: config.NODE_ENV, simIntervalMs: config.SIM_INTERVAL_MS },
@@ -233,7 +230,6 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'Shutting down');
     clearInterval(memTimer);
     clearInterval(sweepTimer);
-    stopRetention();
     demoSimulator.stopWatchdog();
     demoSimulator.pause();
     await wsHub.close();

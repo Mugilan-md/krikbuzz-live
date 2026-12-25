@@ -24,6 +24,7 @@ export interface SimulatorOptions {
   rng?: Rng;
   now?: () => number;
   onBall?: BallListener;
+  afterBroadcastHook?: (health: SimulatorHealth) => Promise<void>;
 }
 
 export interface SimulatorHealth {
@@ -356,6 +357,23 @@ export class MatchSimulator {
         { matchId: this.options.matchId, seq: event.seq, dbMs, totalMs },
         'Simulator tick timing'
       );
+    }
+
+    // Sequential post-broadcast maintenance (e.g. one bounded retention slot).
+    // Runs strictly AFTER broadcast and BEFORE inFlightPromise clears, so it
+    // never delays ball delivery and never runs concurrently with another tick.
+    if (this.options.afterBroadcastHook) {
+      this.setActivityFlag('retention', true);
+      try {
+        await this.options.afterBroadcastHook(this.getHealth());
+      } catch (err) {
+        logger.warn(
+          { matchId: this.options.matchId, error: sanitizeDbErrorMessage(err) },
+          'Post-broadcast hook failed'
+        );
+      } finally {
+        this.setActivityFlag('retention', false);
+      }
     }
 
     return broadcastEvent;
