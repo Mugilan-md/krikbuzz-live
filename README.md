@@ -111,7 +111,6 @@ npx --workspace=server tsx ../scripts/loadtest.ts
 - **Ask eval:** `61/61 (100.0%)` + zero-wicket fallback `2/2 (100.0%)`.
 - **Live Render 50-client WS load test:** 0 duplicates, 0 gaps, 0 out-of-order, arrival spread p50 `31 ms` / max `57 ms`.
 - **Contract check:** `14/14 PASS` in full mode; `--read-only` safe on live URL.
-- **Reports:** [Phase 7A Soak & Gap Report](./docs/reports/phase7a-soak-report.md) · [Phase 7B Addendum & Diagnostics](./docs/reports/phase7b-addendum-report.md) · [Phase 7D Sequential Retention Report](./docs/reports/phase7d-report.md).
 
 ---
 

@@ -7,3 +7,7 @@ server/dist
 *.log
 coverage
 .DS_Store
+
+# Local reports (never push to git)
+docs/reports/
+phase*-report.md
