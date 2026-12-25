@@ -15,8 +15,9 @@ export interface RetentionResult {
   ballsDeleted: number;
   chatDeleted: number;
   summariesDeleted: number;
+  pushDeleted?: number;
   durationMs: number;
-  slot?: 'balls' | 'chat' | 'summaries' | 'none';
+  slot?: 'balls' | 'chat' | 'summaries' | 'push' | 'none';
   skippedReason?: string;
 }
 
@@ -197,7 +198,7 @@ export interface RetentionSchedulerOptions extends RetentionOptions {
 export class SequentialRetentionScheduler {
   private lastRunAt = 0;
   private backoffUntil = 0;
-  private nextSlot: 'balls' | 'chat' | 'summaries' = 'balls';
+  private nextSlot: 'balls' | 'chat' | 'summaries' | 'push' = 'balls';
   private dedicatedClient: DbClient | null = null;
   private readonly intervalMs: number;
   private readonly backoffMs: number;
@@ -259,7 +260,14 @@ export class SequentialRetentionScheduler {
     }
 
     const slot = this.nextSlot;
-    this.nextSlot = slot === 'balls' ? 'chat' : slot === 'chat' ? 'summaries' : 'balls';
+    this.nextSlot =
+      slot === 'balls'
+        ? 'chat'
+        : slot === 'chat'
+          ? 'summaries'
+          : slot === 'summaries'
+            ? 'push'
+            : 'balls';
     this.lastRunAt = ts;
 
     const startedAt = performance.now();
@@ -268,6 +276,7 @@ export class SequentialRetentionScheduler {
       let ballsDeleted = 0;
       let chatDeleted = 0;
       let summariesDeleted = 0;
+      let pushDeleted = 0;
 
       if (slot === 'balls') {
         const res = await client.query<{ cnt: number }>(BALLS_RETENTION_CTE, [
@@ -284,20 +293,31 @@ export class SequentialRetentionScheduler {
           this.batchSize,
         ]);
         chatDeleted = Number(res.rows[0]?.cnt ?? 0);
-      } else {
+      } else if (slot === 'summaries') {
         const res = await client.query<{ cnt: number }>(SUMMARY_RETENTION_CTE, [
           matchId,
           this.opts.summaryRetention - 1,
           this.batchSize,
         ]);
         summariesDeleted = Number(res.rows[0]?.cnt ?? 0);
+      } else {
+        const res = await client.query(
+          `WITH doomed AS (
+             SELECT id FROM push_subscriptions
+             WHERE expires_at <= NOW()
+             LIMIT $1
+           )
+           DELETE FROM push_subscriptions WHERE id IN (SELECT id FROM doomed)`,
+          [this.batchSize]
+        );
+        pushDeleted = res.rowCount ?? 0;
       }
 
       const durationMs = Number((performance.now() - startedAt).toFixed(1));
-      if (ballsDeleted > 0 || chatDeleted > 0 || summariesDeleted > 0) {
-        logger.info({ matchId, slot, ballsDeleted, chatDeleted, summariesDeleted, durationMs }, 'Sequential retention batch completed');
+      if (ballsDeleted > 0 || chatDeleted > 0 || summariesDeleted > 0 || pushDeleted > 0) {
+        logger.info({ matchId, slot, ballsDeleted, chatDeleted, summariesDeleted, pushDeleted, durationMs }, 'Sequential retention batch completed');
       }
-      return { ballsDeleted, chatDeleted, summariesDeleted, durationMs, slot };
+      return { ballsDeleted, chatDeleted, summariesDeleted, pushDeleted, durationMs, slot };
     } catch (err) {
       this.releaseClient(true);
       this.backoffUntil = this.now() + this.backoffMs;

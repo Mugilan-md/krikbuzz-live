@@ -19,6 +19,8 @@ import { createPredictionsRouter } from './routes/predictions.js';
 import { createChatRouter } from './routes/chat.js';
 import { createAiRouter } from './routes/ai.js';
 import { createAdminRouter } from './routes/admin.js';
+import { createPushRouter } from './routes/push.js';
+import { createWicketPushServiceFromConfig, type WicketPushService } from './services/push.js';
 import { createModerationServiceFromConfig } from './services/chat.js';
 import { AiBudgetRegistry } from './ai/budget.js';
 import { AskMatchService } from './ai/askService.js';
@@ -41,6 +43,7 @@ export interface AppDependencies {
   aiBudget?: AiBudgetRegistry;
   broadcastEvent?: (matchId: string, payload: Record<string, unknown>) => void;
   getWsClientCount?: () => number;
+  pushService?: WicketPushService;
   httpLogger?: Logger;
 }
 
@@ -76,6 +79,7 @@ export function createApp(deps: AppDependencies): Express {
     aiBudget = new AiBudgetRegistry(),
     broadcastEvent,
     getWsClientCount = () => 0,
+    pushService = createWicketPushServiceFromConfig(config),
     httpLogger = defaultLogger,
   } = deps;
   const logger = httpLogger;
@@ -241,6 +245,7 @@ export function createApp(deps: AppDependencies): Express {
       ladder: aiLadder,
     })
   );
+  app.use('/api', createPushRouter(pool, pushService));
 
   // Unknown API routes return structured JSON 404
   app.use('/api', (_req: Request, _res: Response, next: NextFunction) => {
@@ -249,9 +254,32 @@ export function createApp(deps: AppDependencies): Express {
 
   // Serve built client assets when present
   if (fs.existsSync(clientDistPath)) {
+    // Explicit PWA routes (must never fall through to index.html)
+    app.get('/sw.js', (_req: Request, res: Response, next: NextFunction) => {
+      const swPath = path.join(clientDistPath, 'sw.js');
+      if (!fs.existsSync(swPath)) {
+        next();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Service-Worker-Allowed', '/');
+      res.sendFile(swPath);
+    });
+    app.get('/manifest.webmanifest', (_req: Request, res: Response, next: NextFunction) => {
+      const mPath = path.join(clientDistPath, 'manifest.webmanifest');
+      if (!fs.existsSync(mPath)) {
+        next();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(mPath);
+    });
+
     app.use(express.static(clientDistPath));
     app.get('*', (req: Request, res: Response, next: NextFunction) => {
-      if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+      if (req.path.startsWith('/api') || req.path.startsWith('/ws') || req.path === '/sw.js' || req.path === '/manifest.webmanifest') {
         next();
         return;
       }

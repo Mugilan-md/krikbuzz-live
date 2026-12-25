@@ -11,6 +11,7 @@ import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
 import { SequentialRetentionScheduler } from './services/retention.js';
+import { createWicketPushServiceFromConfig, handleBallForWicketPush } from './services/push.js';
 import {
   handleBallForOverScoring,
   sweepUnscoredPredictions,
@@ -158,12 +159,14 @@ async function main(): Promise<void> {
   const broadcastEvent = (matchId: string, payload: Record<string, unknown>) => {
     wsHub?.broadcastEvent(matchId, payload);
   };
+  const pushService = createWicketPushServiceFromConfig(config);
   const app = createApp({
     pool,
     config,
     simulators,
     aiBudget,
     broadcastEvent,
+    pushService,
     getWsClientCount: () => wsHub?.getConnectionCount() ?? 0,
   });
   const server = http.createServer(app);
@@ -182,6 +185,7 @@ async function main(): Promise<void> {
       broadcastEvent
     );
     handleBallForInningsSummary(pool, event, config.SIM_OVERS_PER_INNINGS, broadcastEvent);
+    handleBallForWicketPush(pool, pushService, event);
   });
 
   demoSimulator.start();
