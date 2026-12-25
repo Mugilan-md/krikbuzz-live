@@ -44,9 +44,9 @@ These are **public demo accounts** intended for judges and reviewers trying out 
 | **M7** | Responsive, accessible mobile-first UI + Admin Status | **Done** | `client/src/*` (WAI-ARIA tablist, ErrorBoundary, OfflineBanner) |
 | **G1** | Multi-instance Redis pub/sub + advisory-lock simulator | **Not done** | Config slot `REDIS_URL` & `RateLimiterStore` interface ready |
 | **G2** | Innings summary (headline + 3 highlights, idempotent) | **Done** | `server/src/ai/summary.ts`, `InningsSummaryCard.tsx` |
-| **Bonus 1** | PWA offline scorecard | **Not done** | Planned for Phase 8 |
-| **Bonus 2** | Web Push wicket notifications (VAPID) | **Not done** | Planned for Phase 8 |
-| **Bonus 3** | Voice "Ask the Match" (Web Speech API) | **Not done** | Planned for Phase 8 |
+| **Bonus 1** | PWA offline scorecard | **Done** | `client/public/manifest.webmanifest`, `client/public/sw.js`, `PwaUpdateToast.tsx` |
+| **Bonus 2** | Web Push wicket notifications (VAPID) | **Done** | `server/src/services/push.ts`, `server/src/routes/push.ts`, `WicketAlertsToggle.tsx` |
+| **Bonus 3** | Voice "Ask the Match" (Web Speech API) | **Done** | `client/src/components/AskTab.tsx` *(hides gracefully when unsupported)* |
 
 ---
 
@@ -119,7 +119,8 @@ npx --workspace=server tsx ../scripts/loadtest.ts
 - **Verified (automated `axe-core` + `jsdom` + keyboard tests in `client/src/a11y.test.tsx`):**
   - **0 serious or critical axe violations** across Match List, Sign in, Sign up, Live (with innings summary + AI commentary), Predict, Board, Chat, Ask (answer + refusal cards), Admin cards (`SimulatorPanel` + `AdminStatusCard`), 404 Not Found, and `ErrorBoundary` fallback.
   - Keyboard navigation verified: WAI-ARIA tablist `ArrowRight`, `ArrowLeft`, `Home`, `End`, skip-to-content link targeting `#main-content`, and `Enter` submitting Chat and Ask forms.
-- **Not yet verified:** manual testing with a real screen reader (NVDA / VoiceOver / TalkBack) and computed CSS `color-contrast` inside a live browser engine (`color-contrast` rule is disabled in `jsdom`).
+- **Not yet verified:** manual testing with a real screen reader (NVDA / VoiceOver / TalkBack), live CSS `color-contrast` in a full browser (`color-contrast` disabled in `jsdom`), real browser DevTools offline install/update cycle for the service worker, real microphone recognition accuracy, and end-to-end device push delivery (server push logic is verified with mocked `web-push`).
+- **Voice Ask privacy note:** the browser's Web Speech API may send audio to the browser vendor's speech service; the Krikbuzz Live server receives **only** the final recognized text string.
 
 ---
 

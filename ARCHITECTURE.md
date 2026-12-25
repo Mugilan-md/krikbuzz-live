@@ -185,3 +185,11 @@ erDiagram
    - **Fix:** Already off the hot path (one commentary upgrade per over shared by all 100k fans; rule-router Ask needs 0 LLM calls).
 5. **Slow client memory bloat.**
    - **Fix:** Already mitigated via `1 MB` `bufferedAmount` disconnect guard.
+
+---
+
+## 10. Bonus Features (Phase 8)
+
+- **Offline PWA Scorecard:** Versioned hand-written service worker (`client/public/sw.js`) precaches app shell, uses network-first for `index.html`, cache-first for hashed `/assets/*`, and network-first with cached fallback (`X-Cached-At`) for `GET /api/matches`, `/state`, and `/scorecard`. Never caches `POST`, `/api/auth`, `Authorization` requests, or `/ws`. Express serves `/sw.js` (`Cache-Control: no-cache`) and `/manifest.webmanifest` explicitly before SPA fallback.
+- **Voice Ask:** Client-only Web Speech API (`SpeechRecognition`/`webkitSpeechRecognition`, `en-IN` → fallback `en-US`) with live interim transcript, auto-submit on final with cancel, and optional `speechSynthesis` readout remembered in `localStorage`. Hidden automatically when unsupported.
+- **Wicket Push Notifications:** `web-push` with VAPID keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`). Stored in `push_subscriptions` (max `2000`, `6 h` expiry, `60 s` per-subscription throttle, automatic `404`/`410` cleanup, expired-row pruning in the sequential retention scheduler). Fires **asynchronously after WS broadcast** on wickets only with bounded concurrency (`5`) and `TTL: 60 s`.
