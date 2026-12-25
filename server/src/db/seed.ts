@@ -5,6 +5,46 @@ import type { AppConfig } from '../config.js';
 import { DEMO_MATCH } from '../domain/teams.js';
 import { logger } from '../logger.js';
 
+/**
+ * Upserts a user by lower-cased email so password/role changes in env take effect
+ * on every redeploy. Never logs passwords or hashes.
+ */
+export async function upsertSeedUser(
+  pool: DbPool,
+  emailRaw: string,
+  password: string,
+  name: string,
+  role: 'admin' | 'fan'
+): Promise<'inserted' | 'updated'> {
+  const email = emailRaw.trim().toLowerCase();
+  const hash = await bcrypt.hash(password, 10);
+  const { rows: existing } = await pool.query<{ id: string }>(
+    'SELECT id FROM users WHERE LOWER(email) = $1',
+    [email]
+  );
+
+  if (existing.length === 0) {
+    await pool.query(
+      `INSERT INTO users (id, email, name, password_hash, role)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (email) DO UPDATE
+       SET password_hash = EXCLUDED.password_hash,
+           role = EXCLUDED.role`,
+      [crypto.randomUUID(), email, name, hash, role]
+    );
+    return 'inserted';
+  }
+
+  await pool.query(
+    `UPDATE users
+     SET password_hash = $1,
+         role = $2
+     WHERE id = $3`,
+    [hash, role, existing[0]!.id]
+  );
+  return 'updated';
+}
+
 export async function seedDatabase(pool: DbPool, config: AppConfig): Promise<void> {
   // Always ensure demo match exists
   await pool.query(
@@ -14,21 +54,21 @@ export async function seedDatabase(pool: DbPool, config: AppConfig): Promise<voi
     [DEMO_MATCH.id, DEMO_MATCH.title, DEMO_MATCH.teamA, DEMO_MATCH.teamB, DEMO_MATCH.status]
   );
 
-  // Seed admin user from env
-  const adminEmail = config.ADMIN_EMAIL.trim().toLowerCase();
-  const { rows: existing } = await pool.query<{ id: string }>(
-    'SELECT id FROM users WHERE LOWER(email) = $1',
-    [adminEmail]
+  // Upsert admin user from env (never logs password)
+  const adminAction = await upsertSeedUser(
+    pool,
+    config.ADMIN_EMAIL,
+    config.ADMIN_PASSWORD,
+    'Admin',
+    'admin'
   );
+  logger.info({ email: config.ADMIN_EMAIL.trim().toLowerCase(), role: 'admin', action: adminAction }, 'Seeded admin user');
 
-  if (existing.length === 0) {
-    const hash = await bcrypt.hash(config.ADMIN_PASSWORD, 10);
-    await pool.query(
-      `INSERT INTO users (id, email, name, password_hash, role)
-       VALUES ($1, $2, $3, $4, 'admin')
-       ON CONFLICT (email) DO NOTHING`,
-      [crypto.randomUUID(), adminEmail, 'Admin', hash]
-    );
-    logger.info({ email: adminEmail }, 'Seeded admin user');
+  // Optional demo fan account (idempotent upsert, role always fan)
+  const fanEmail = config.DEMO_FAN_EMAIL.trim().toLowerCase();
+  const fanPassword = config.DEMO_FAN_PASSWORD;
+  if (fanEmail && fanPassword && fanPassword.length >= 8) {
+    const fanAction = await upsertSeedUser(pool, fanEmail, fanPassword, 'Demo Fan', 'fan');
+    logger.info({ email: fanEmail, role: 'fan', action: fanAction }, 'Seeded demo fan user');
   }
 }

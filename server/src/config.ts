@@ -47,6 +47,9 @@ const envSchema = z.object({
   DEMO_BALL_RETENTION: z.coerce.number().int().min(50).max(100000).default(4000),
   CHAT_RETENTION: z.coerce.number().int().min(50).max(100000).default(2000),
   SUMMARY_RETENTION: z.coerce.number().int().min(10).max(10000).default(200),
+  RETENTION_BATCH_SIZE: z.coerce.number().int().min(10).max(500).default(200),
+  DEMO_FAN_EMAIL: z.string().optional().default(''),
+  DEMO_FAN_PASSWORD: z.string().optional().default(''),
   REDIS_URL: z.string().optional().default(''),
   VAPID_PUBLIC_KEY: z.string().optional().default(''),
   VAPID_PRIVATE_KEY: z.string().optional().default(''),
@@ -84,6 +87,9 @@ export interface AppConfig {
   DEMO_BALL_RETENTION: number;
   CHAT_RETENTION: number;
   SUMMARY_RETENTION: number;
+  RETENTION_BATCH_SIZE: number;
+  DEMO_FAN_EMAIL: string;
+  DEMO_FAN_PASSWORD: string;
   REDIS_URL: string;
   VAPID_PUBLIC_KEY: string;
   VAPID_PRIVATE_KEY: string;
