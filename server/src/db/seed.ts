@@ -6,8 +6,8 @@ import { DEMO_MATCH } from '../domain/teams.js';
 import { logger } from '../logger.js';
 
 /**
- * Upserts a user by lower-cased email so password/role changes in env take effect
- * on every redeploy. Never logs passwords or hashes.
+ * Upserts a user by lower-cased email so name, password, and role changes in env
+ * take effect on every redeploy. Never logs passwords or hashes.
  */
 export async function upsertSeedUser(
   pool: DbPool,
@@ -28,7 +28,8 @@ export async function upsertSeedUser(
       `INSERT INTO users (id, email, name, password_hash, role)
        VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (email) DO UPDATE
-       SET password_hash = EXCLUDED.password_hash,
+       SET name = EXCLUDED.name,
+           password_hash = EXCLUDED.password_hash,
            role = EXCLUDED.role`,
       [crypto.randomUUID(), email, name, hash, role]
     );
@@ -37,12 +38,33 @@ export async function upsertSeedUser(
 
   await pool.query(
     `UPDATE users
-     SET password_hash = $1,
-         role = $2
-     WHERE id = $3`,
-    [hash, role, existing[0]!.id]
+     SET name = $1,
+         password_hash = $2,
+         role = $3
+     WHERE id = $4`,
+    [name, hash, role, existing[0]!.id]
   );
   return 'updated';
+}
+
+/**
+ * Enforces that ONLY `adminEmail` (case-insensitive) may hold the 'admin' role.
+ * Demotes every other admin account to 'fan' and logs ONLY the count (never emails/passwords).
+ */
+export async function enforceExclusiveAdmin(
+  pool: DbPool,
+  adminEmailRaw: string
+): Promise<number> {
+  const adminEmail = adminEmailRaw.trim().toLowerCase();
+  const res = await pool.query(
+    `UPDATE users
+     SET role = 'fan'
+     WHERE role = 'admin' AND LOWER(email) <> $1`,
+    [adminEmail]
+  );
+  const demotedCount = res.rowCount ?? 0;
+  logger.info({ demotedCount }, 'Enforced exclusive admin role');
+  return demotedCount;
 }
 
 export async function seedDatabase(pool: DbPool, config: AppConfig): Promise<void> {
@@ -54,21 +76,24 @@ export async function seedDatabase(pool: DbPool, config: AppConfig): Promise<voi
     [DEMO_MATCH.id, DEMO_MATCH.title, DEMO_MATCH.teamA, DEMO_MATCH.teamB, DEMO_MATCH.status]
   );
 
-  // Upsert admin user from env (never logs password)
+  // Upsert admin user from env with display name "Judge Admin" (never logs password)
   const adminAction = await upsertSeedUser(
     pool,
     config.ADMIN_EMAIL,
     config.ADMIN_PASSWORD,
-    'Admin',
+    'Judge Admin',
     'admin'
   );
-  logger.info({ email: config.ADMIN_EMAIL.trim().toLowerCase(), role: 'admin', action: adminAction }, 'Seeded admin user');
+  logger.info({ role: 'admin', action: adminAction }, 'Seeded admin user');
 
-  // Optional demo fan account (idempotent upsert, role always fan)
+  // Optional demo fan account with display name "Demo Fan" (idempotent upsert, role always fan)
   const fanEmail = config.DEMO_FAN_EMAIL.trim().toLowerCase();
   const fanPassword = config.DEMO_FAN_PASSWORD;
   if (fanEmail && fanPassword && fanPassword.length >= 8) {
     const fanAction = await upsertSeedUser(pool, fanEmail, fanPassword, 'Demo Fan', 'fan');
-    logger.info({ email: fanEmail, role: 'fan', action: fanAction }, 'Seeded demo fan user');
+    logger.info({ role: 'fan', action: fanAction }, 'Seeded demo fan user');
   }
+
+  // Demote any other user holding role 'admin' to 'fan'
+  await enforceExclusiveAdmin(pool, config.ADMIN_EMAIL);
 }

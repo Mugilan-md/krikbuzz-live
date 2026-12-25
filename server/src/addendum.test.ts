@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { createPool, type DbPool } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
-import { upsertSeedUser } from './db/seed.js';
+import { enforceExclusiveAdmin, upsertSeedUser } from './db/seed.js';
 import { loadConfig } from './config.js';
 import { shouldSkipRetention } from './services/retention.js';
 import { MatchSimulator } from './services/simulator.js';
@@ -113,11 +113,41 @@ describe.skipIf(!canRun)('Addendum 1 & 2 DB tests (isolated)', () => {
     expect(await bcrypt.compare('SecondPass!456', rows[0]!.password_hash)).toBe(true);
     expect(await bcrypt.compare('FirstPass!123', rows[0]!.password_hash)).toBe(false);
 
+    // Upserting updates display name as well
+    await upsertSeedUser(pool, adminEmail, 'SecondPass!456', 'Judge Admin', 'admin');
+    const nameRow = await pool.query<{ name: string }>(
+      'SELECT name FROM users WHERE LOWER(email) = $1',
+      [adminEmail]
+    );
+    expect(nameRow.rows[0]?.name).toBe('Judge Admin');
+
     const f1 = await upsertSeedUser(pool, fanEmail, 'FanPass!123', 'Demo Fan', 'fan');
     expect(f1).toBe('inserted');
+    const fanRow = await pool.query<{ name: string; role: string }>(
+      'SELECT name, role FROM users WHERE LOWER(email) = $1',
+      [fanEmail]
+    );
+    expect(fanRow.rows[0]?.name).toBe('Demo Fan');
+    expect(fanRow.rows[0]?.role).toBe('fan');
     const login = await request(app).post('/api/auth/login').send({ email: adminEmail, password: 'SecondPass!456' });
     expect(login.status).toBe(200);
     adminToken = login.body.token;
+  });
+
+  it('enforceExclusiveAdmin demotes all non-configured admin accounts and returns count', async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const mockPool = {
+      query: async (sql: string, params: unknown[]) => {
+        calls.push({ sql, params });
+        return { rows: [], rowCount: 3 };
+      },
+    } as unknown as DbPool;
+
+    const demoted = await enforceExclusiveAdmin(mockPool, '  ADMIN@EXAMPLE.COM ');
+    expect(demoted).toBe(3);
+    expect(calls[0]?.sql).toContain("SET role = 'fan'");
+    expect(calls[0]?.sql).toContain("LOWER(email) <> $1");
+    expect(calls[0]?.params).toEqual(['admin@example.com']);
   });
 
   it('rate-limits /simulate to 1 req/s per admin and sets autoResumeSeconds on pause', async () => {
