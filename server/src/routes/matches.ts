@@ -12,13 +12,14 @@ import {
 import type { ScoreboardState } from '../domain/types.js';
 import { computeNextTarget } from '../domain/predictions.js';
 import {
-  getBallsSince,
+  DEFAULT_BALLS_PAGE_LIMIT,
+  getBallsSincePaginated,
   getMatchRow,
   getOldestSeq,
   listMatches,
   toBallEventPayload,
 } from '../services/matches.js';
-import { recentBallBuffer, responseCache } from '../services/cache.js';
+import { invalidateMatchCaches, recentBallBuffer, responseCache } from '../services/cache.js';
 import type { MatchSimulator } from '../services/simulator.js';
 import { createRequireAuth, createRequireRole, type AuthenticatedRequest } from '../auth/middleware.js';
 import { SlidingWindowRateLimiter } from '../auth/rateLimit.js';
@@ -119,10 +120,15 @@ export function createMatchesRouter(
       }
 
       const since = parsedSince.data;
-      const cacheKey = `balls:${matchId}:${since}`;
+      const envLimit = Number(process.env.BALLS_MAX_PAGE_SIZE ?? DEFAULT_BALLS_PAGE_LIMIT);
+      const pageLimit =
+        Number.isFinite(envLimit) && envLimit >= 1
+          ? Math.floor(envLimit)
+          : DEFAULT_BALLS_PAGE_LIMIT;
+      const cacheKey = `balls:${matchId}:${since}:${pageLimit}`;
       const payload = await responseCache.getOrLoad(cacheKey, 5_000, async () => {
         const buffered = recentBallBuffer.getSince(matchId, since, match.last_seq);
-        if (buffered !== null) {
+        if (buffered !== null && buffered.length <= pageLimit) {
           const oldestSeq = await getOldestSeq(pool, matchId);
           const truncated = oldestSeq !== null && since < oldestSeq - 1;
           return {
@@ -131,15 +137,17 @@ export function createMatchesRouter(
           };
         }
 
-        const [oldestSeq, ballsSince] = await Promise.all([
+        const [oldestSeq, page] = await Promise.all([
           getOldestSeq(pool, matchId),
-          getBallsSince(pool, matchId, since),
+          getBallsSincePaginated(pool, matchId, since, pageLimit),
         ]);
+        const ballsSince = page.balls;
 
         const inningsList = Array.from(new Set(ballsSince.map((b) => b.innings)));
         const seedMap = await computeAggregateScoreMap(pool, matchId, since, inningsList);
 
-        const truncated = oldestSeq !== null && since < oldestSeq - 1;
+        const truncatedByRetention = oldestSeq !== null && since < oldestSeq - 1;
+        const truncated = truncatedByRetention || page.hasMore;
         const balls = ballsSince.map((b) => {
           const prev = seedMap.get(b.innings) ?? null;
           const nextState = applyBallToScoreboard(prev, b);
@@ -147,8 +155,8 @@ export function createMatchesRouter(
           return toBallEventPayload(b, toScoreSnapshot(nextState));
         });
 
-        // Warm the bounded recent-ball ring buffer from the tail of this DB fetch
-        if (balls.length > 0 && balls[balls.length - 1]!.seq === match.last_seq) {
+        // Warm the bounded recent-ball ring buffer only when we reached the match tip
+        if (!page.hasMore && balls.length > 0 && balls[balls.length - 1]!.seq === match.last_seq) {
           const tailStart = Math.max(0, balls.length - 300);
           for (let i = tailStart; i < balls.length; i += 1) {
             recentBallBuffer.push(
@@ -160,7 +168,11 @@ export function createMatchesRouter(
 
         return {
           balls,
-          ...(truncated ? { truncated: true, oldestSeq } : oldestSeq !== null ? { oldestSeq } : {}),
+          ...(truncated ? { truncated: true } : {}),
+          ...(oldestSeq !== null ? { oldestSeq } : {}),
+          ...(page.hasMore && page.nextSince !== null
+            ? { hasMore: true, nextSince: page.nextSince }
+            : {}),
         };
       });
 
@@ -321,6 +333,7 @@ export function createMatchesRouter(
         const { action } = parsed.data;
         if (action === 'step') {
           const ball = await sim.step();
+          invalidateMatchCaches(matchId);
           res.json({ ok: true, action, running: sim.isRunning(), ball });
           return;
         }

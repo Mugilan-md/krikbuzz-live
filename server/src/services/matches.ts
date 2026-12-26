@@ -137,12 +137,21 @@ export async function listMatches(pool: DbPool): Promise<MatchSummary[]> {
   return summaries;
 }
 
-export async function getBallsSince(
+export const DEFAULT_BALLS_PAGE_LIMIT = 10_000;
+
+export interface PaginatedBallsResult {
+  balls: BallRecord[];
+  hasMore: boolean;
+  nextSince: number | null;
+}
+
+export async function getBallsSincePaginated(
   pool: DbPool,
   matchId: string,
   since = 0,
-  limit = 4000
-): Promise<BallRecord[]> {
+  limit = DEFAULT_BALLS_PAGE_LIMIT
+): Promise<PaginatedBallsResult> {
+  const safeLimit = Math.max(1, Math.floor(limit));
   const { rows } = await queryWithRetry<BallRow>(
     pool,
     `SELECT id, match_id, seq, innings, over, ball_in_over, delivery_in_over,
@@ -152,9 +161,23 @@ export async function getBallsSince(
      WHERE match_id = $1 AND seq > $2
      ORDER BY seq ASC
      LIMIT $3`,
-    [matchId, since, Math.min(4000, Math.max(1, limit))]
+    [matchId, since, safeLimit + 1]
   );
-  return rows.map(mapBallRow);
+  const hasMore = rows.length > safeLimit;
+  const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+  const balls = pageRows.map(mapBallRow);
+  const nextSince = hasMore && balls.length > 0 ? balls[balls.length - 1]!.seq : null;
+  return { balls, hasMore, nextSince };
+}
+
+export async function getBallsSince(
+  pool: DbPool,
+  matchId: string,
+  since = 0,
+  limit = DEFAULT_BALLS_PAGE_LIMIT
+): Promise<BallRecord[]> {
+  const { balls } = await getBallsSincePaginated(pool, matchId, since, limit);
+  return balls;
 }
 
 export async function getLatestInningsBalls(
