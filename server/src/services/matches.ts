@@ -140,7 +140,8 @@ export async function listMatches(pool: DbPool): Promise<MatchSummary[]> {
 export async function getBallsSince(
   pool: DbPool,
   matchId: string,
-  since = 0
+  since = 0,
+  limit = 4000
 ): Promise<BallRecord[]> {
   const { rows } = await queryWithRetry<BallRow>(
     pool,
@@ -149,8 +150,9 @@ export async function getBallsSince(
             batter, non_striker, bowler, commentary, commentary_source, created_at
      FROM balls
      WHERE match_id = $1 AND seq > $2
-     ORDER BY seq ASC`,
-    [matchId, since]
+     ORDER BY seq ASC
+     LIMIT $3`,
+    [matchId, since, Math.min(4000, Math.max(1, limit))]
   );
   return rows.map(mapBallRow);
 }

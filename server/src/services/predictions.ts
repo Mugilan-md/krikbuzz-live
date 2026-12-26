@@ -346,6 +346,12 @@ export async function sweepUnscoredPredictions(
   };
 
   try {
+    // Cheap existence check: skip the full pending GROUP BY scan when nothing is unscored
+    const existsRes = await pool.query('SELECT 1 FROM predictions WHERE scored = FALSE LIMIT 1');
+    if (existsRes.rows.length === 0) {
+      return result;
+    }
+
     const { rows: pendingGroups } = await queryWithRetry<{
       match_id: string;
       innings: number;

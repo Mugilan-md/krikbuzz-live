@@ -10,6 +10,7 @@ import {
   getMyPredictions,
   placePrediction,
 } from '../services/predictions.js';
+import { responseCache } from '../services/cache.js';
 
 const predictionBodySchema = z.object({
   innings: z.number().int().min(1, 'innings must be a positive integer'),
@@ -72,7 +73,11 @@ export function createPredictionsRouter(pool: DbPool, config: AppConfig): Router
       try {
         const matchId = String(req.params.id);
         await getMatchRow(pool, matchId);
-        const leaderboard = await getLeaderboard(pool, matchId);
+        const leaderboard = await responseCache.getOrLoad(
+          `leaderboard:${matchId}`,
+          10_000,
+          () => getLeaderboard(pool, matchId)
+        );
         res.json({ leaderboard });
       } catch (err) {
         next(err);

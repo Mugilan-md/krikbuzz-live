@@ -11,6 +11,8 @@ import { seedDatabase } from './db/seed.js';
 import { DEMO_MATCH } from './domain/teams.js';
 import { MatchSimulator } from './services/simulator.js';
 import { SequentialRetentionScheduler } from './services/retention.js';
+import { invalidateMatchCaches, recentBallBuffer } from './services/cache.js';
+import { dbEgressTracker } from './db/egress.js';
 import { createWicketPushServiceFromConfig, handleBallForWicketPush } from './services/push.js';
 import {
   handleBallForOverScoring,
@@ -175,6 +177,8 @@ async function main(): Promise<void> {
   // Hot path: broadcast immediately after DB commit, zero DB/LLM calls.
   // Scoring, commentary upgrade, and innings summary all run asynchronously AFTER broadcast.
   demoSimulator.onBall((event) => {
+    recentBallBuffer.push(event.matchId, event as unknown as { seq: number } & Record<string, unknown>);
+    invalidateMatchCaches(event.matchId);
     wsHub?.broadcastBall(event.matchId, event);
     void handleBallForOverScoring(pool, broadcastEvent, event);
     handleBallForCommentaryUpgrade(
@@ -230,9 +234,15 @@ async function main(): Promise<void> {
   }, 30_000);
   memTimer.unref();
 
+  const egressTimer = setInterval(() => {
+    logger.debug({ dbEgress: dbEgressTracker.getSummary(10) }, 'DB egress summary');
+  }, 5 * 60_000);
+  egressTimer.unref();
+
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'Shutting down');
     clearInterval(memTimer);
+    clearInterval(egressTimer);
     clearInterval(sweepTimer);
     retentionScheduler.close();
     demoSimulator.stopWatchdog();

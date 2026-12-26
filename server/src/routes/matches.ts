@@ -3,14 +3,22 @@ import { z } from 'zod';
 import type { DbPool } from '../db/pool.js';
 import type { AppConfig } from '../config.js';
 import { AppError } from '../errors.js';
-import { computeScoreboard, toScoreSnapshot } from '../domain/scoreboard.js';
+import {
+  applyBallToScoreboard,
+  formatOvers,
+  formatRunRate,
+  toScoreSnapshot,
+} from '../domain/scoreboard.js';
+import type { ScoreboardState } from '../domain/types.js';
 import { computeNextTarget } from '../domain/predictions.js';
 import {
   getBallsSince,
   getMatchRow,
+  getOldestSeq,
   listMatches,
   toBallEventPayload,
 } from '../services/matches.js';
+import { recentBallBuffer, responseCache } from '../services/cache.js';
 import type { MatchSimulator } from '../services/simulator.js';
 import { createRequireAuth, createRequireRole, type AuthenticatedRequest } from '../auth/middleware.js';
 import { SlidingWindowRateLimiter } from '../auth/rateLimit.js';
@@ -22,6 +30,62 @@ const simulateSchema = z
   .default({ action: 'step' });
 
 const sinceQuerySchema = z.coerce.number().int().min(0).default(0);
+
+async function computeAggregateScoreMap(
+  pool: DbPool,
+  matchId: string,
+  upToSeq: number,
+  inningsList: number[]
+): Promise<Map<number, ScoreboardState>> {
+  const map = new Map<number, ScoreboardState>();
+  if (upToSeq <= 0 || inningsList.length === 0) return map;
+
+  const { rows } = await pool.query<{
+    innings: number;
+    runs: string;
+    wickets: string;
+    legal_balls: string;
+    max_over: number;
+    max_seq: number;
+  }>(
+    `SELECT
+       innings,
+       COALESCE(SUM(runs_bat + extras), 0)::text AS runs,
+       COALESCE(SUM(CASE WHEN wicket THEN 1 ELSE 0 END), 0)::text AS wickets,
+       COALESCE(SUM(CASE WHEN legal THEN 1 ELSE 0 END), 0)::text AS legal_balls,
+       MAX(over) AS max_over,
+       MAX(seq) AS max_seq
+     FROM balls
+     WHERE match_id = $1 AND seq <= $2 AND innings = ANY($3::int[])
+     GROUP BY innings`,
+    [matchId, upToSeq, inningsList]
+  );
+
+  for (const r of rows) {
+    const legalBalls = Number(r.legal_balls);
+    const runs = Number(r.runs);
+    const wickets = Number(r.wickets);
+    const overLegal = legalBalls % 6 === 0 && legalBalls > 0 ? 6 : legalBalls % 6;
+    const currentOver = overLegal >= 6 ? r.max_over + 1 : r.max_over;
+    map.set(r.innings, {
+      runs,
+      wickets,
+      overs: formatOvers(legalBalls),
+      legalBalls,
+      runRate: formatRunRate(runs, legalBalls),
+      innings: r.innings,
+      currentOver,
+      nextOver: r.max_over + 1,
+      currentOverDeliveries: overLegal,
+      currentOverLegalBalls: overLegal,
+      striker: null,
+      nonStriker: null,
+      bowler: null,
+      lastSeq: r.max_seq,
+    });
+  }
+  return map;
+}
 
 export function createMatchesRouter(
   pool: DbPool,
@@ -35,7 +99,9 @@ export function createMatchesRouter(
 
   router.get('/matches', async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      const matches = await listMatches(pool);
+      const matches = await responseCache.getOrLoad('matches:list', 5_000, () =>
+        listMatches(pool)
+      );
       res.json({ matches });
     } catch (err) {
       next(err);
@@ -45,35 +111,60 @@ export function createMatchesRouter(
   router.get('/matches/:id/balls', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const matchId = String(req.params.id);
-      await getMatchRow(pool, matchId);
+      const match = await getMatchRow(pool, matchId);
 
       const parsedSince = sinceQuerySchema.safeParse(req.query.since);
       if (!parsedSince.success) {
         throw new AppError(400, 'validation_error', 'since must be a non-negative integer');
       }
 
-      const allBalls = await getBallsSince(pool, matchId, 0);
-      const oldestSeq = allBalls.length > 0 ? allBalls[0]!.seq : null;
-      const truncated = oldestSeq !== null && parsedSince.data < oldestSeq - 1;
-      const ballsSince = allBalls.filter((b) => b.seq > parsedSince.data);
-
-      // Compute running score snapshots per ball for consistent client consumption
-      const runningByInnings = new Map<number, typeof allBalls>();
-      const scoreBySeq = new Map<number, ReturnType<typeof toScoreSnapshot>>();
-      for (const b of allBalls) {
-        const list = runningByInnings.get(b.innings) ?? [];
-        list.push(b);
-        runningByInnings.set(b.innings, list);
-        if (b.seq > parsedSince.data) {
-          scoreBySeq.set(b.seq, toScoreSnapshot(computeScoreboard(list, b.innings)));
+      const since = parsedSince.data;
+      const cacheKey = `balls:${matchId}:${since}`;
+      const payload = await responseCache.getOrLoad(cacheKey, 5_000, async () => {
+        const buffered = recentBallBuffer.getSince(matchId, since, match.last_seq);
+        if (buffered !== null) {
+          const oldestSeq = await getOldestSeq(pool, matchId);
+          const truncated = oldestSeq !== null && since < oldestSeq - 1;
+          return {
+            balls: buffered,
+            ...(truncated ? { truncated: true, oldestSeq } : oldestSeq !== null ? { oldestSeq } : {}),
+          };
         }
-      }
 
-      const balls = ballsSince.map((b) => toBallEventPayload(b, scoreBySeq.get(b.seq)!));
-      res.json({
-        balls,
-        ...(truncated ? { truncated: true, oldestSeq } : oldestSeq !== null ? { oldestSeq } : {}),
+        const [oldestSeq, ballsSince] = await Promise.all([
+          getOldestSeq(pool, matchId),
+          getBallsSince(pool, matchId, since),
+        ]);
+
+        const inningsList = Array.from(new Set(ballsSince.map((b) => b.innings)));
+        const seedMap = await computeAggregateScoreMap(pool, matchId, since, inningsList);
+
+        const truncated = oldestSeq !== null && since < oldestSeq - 1;
+        const balls = ballsSince.map((b) => {
+          const prev = seedMap.get(b.innings) ?? null;
+          const nextState = applyBallToScoreboard(prev, b);
+          seedMap.set(b.innings, nextState);
+          return toBallEventPayload(b, toScoreSnapshot(nextState));
+        });
+
+        // Warm the bounded recent-ball ring buffer from the tail of this DB fetch
+        if (balls.length > 0 && balls[balls.length - 1]!.seq === match.last_seq) {
+          const tailStart = Math.max(0, balls.length - 300);
+          for (let i = tailStart; i < balls.length; i += 1) {
+            recentBallBuffer.push(
+              matchId,
+              balls[i]! as unknown as { seq: number } & Record<string, unknown>
+            );
+          }
+        }
+
+        return {
+          balls,
+          ...(truncated ? { truncated: true, oldestSeq } : oldestSeq !== null ? { oldestSeq } : {}),
+        };
       });
+
+      res.json(payload);
     } catch (err) {
       next(err);
     }
@@ -82,38 +173,116 @@ export function createMatchesRouter(
   router.get('/matches/:id/state', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const matchId = String(req.params.id);
-      const match = await getMatchRow(pool, matchId);
-      const balls = await getBallsSince(pool, matchId, 0);
-      const scoreboard = computeScoreboard(balls);
-      const { nextInnings, nextOver } = computeNextTarget(
-        scoreboard,
-        config.SIM_OVERS_PER_INNINGS
-      );
-      const sim = simulators.get(matchId);
+      const cacheKey = `state:${matchId}`;
+      const payload = await responseCache.getOrLoad(cacheKey, 5_000, async () => {
+        const match = await getMatchRow(pool, matchId);
 
-      res.json({
-        match: {
-          id: match.id,
-          title: match.title,
-          teamA: match.team_a,
-          teamB: match.team_b,
-          status: match.status,
+        // Single-row latest ball + lightweight SQL aggregate (no full table load!)
+        const [latestRes, aggRes] = await Promise.all([
+          pool.query<{
+            innings: number;
+            over: number;
+            ball_in_over: number;
+            delivery_in_over: number;
+            legal: boolean;
+            batter: string;
+            non_striker: string | null;
+            bowler: string;
+          }>(
+            `SELECT innings, over, ball_in_over, delivery_in_over, legal, batter, non_striker, bowler
+             FROM balls
+             WHERE match_id = $1
+             ORDER BY seq DESC
+             LIMIT 1`,
+            [matchId]
+          ),
+          pool.query<{
+            innings: number;
+            runs: string;
+            wickets: string;
+            legal_balls: string;
+            max_over: number;
+          }>(
+            `SELECT
+               innings,
+               COALESCE(SUM(runs_bat + extras), 0)::text AS runs,
+               COALESCE(SUM(CASE WHEN wicket THEN 1 ELSE 0 END), 0)::text AS wickets,
+               COALESCE(SUM(CASE WHEN legal THEN 1 ELSE 0 END), 0)::text AS legal_balls,
+               MAX(over) AS max_over
+             FROM balls
+             WHERE match_id = $1
+             GROUP BY innings
+             ORDER BY innings DESC
+             LIMIT 1`,
+            [matchId]
+          ),
+        ]);
+
+        const latest = latestRes.rows[0];
+        const agg = aggRes.rows[0];
+        const innings = agg ? agg.innings : 1;
+        const runs = agg ? Number(agg.runs) : 0;
+        const wickets = agg ? Number(agg.wickets) : 0;
+        const legalBalls = agg ? Number(agg.legal_balls) : 0;
+        const maxOver = agg ? agg.max_over : 0;
+        const overLegal = latest
+          ? latest.legal
+            ? latest.ball_in_over
+            : Math.max(0, latest.ball_in_over - 1)
+          : 0;
+        const overDeliveries = latest ? latest.delivery_in_over : 0;
+        const overComplete = latest ? latest.legal && latest.ball_in_over >= 6 : false;
+        const currentOver = latest ? (overComplete ? maxOver + 1 : latest.over) : 1;
+
+        const scoreboard: ScoreboardState = {
+          runs,
+          wickets,
+          overs: formatOvers(legalBalls),
+          legalBalls,
+          runRate: formatRunRate(runs, legalBalls),
+          innings,
+          currentOver,
+          nextOver: maxOver + 1,
+          currentOverDeliveries: overComplete ? 0 : overDeliveries,
+          currentOverLegalBalls: overComplete ? 0 : overLegal,
+          striker: latest?.batter ?? null,
+          nonStriker: latest?.non_striker ?? null,
+          bowler: latest?.bowler ?? null,
           lastSeq: match.last_seq,
-        },
-        score: toScoreSnapshot(scoreboard),
-        currentInnings: scoreboard.innings,
-        currentOver: scoreboard.currentOver,
-        nextInnings,
-        nextOver,
-        oversPerInnings: config.SIM_OVERS_PER_INNINGS,
-        currentOverDeliveries: scoreboard.currentOverDeliveries,
-        currentOverLegalBalls: scoreboard.currentOverLegalBalls,
-        striker: scoreboard.striker,
-        nonStriker: scoreboard.nonStriker,
-        bowler: scoreboard.bowler,
-        lastSeq: match.last_seq,
-        simulatorRunning: sim ? sim.isRunning() : false,
+        };
+
+        const { nextInnings, nextOver } = computeNextTarget(
+          scoreboard,
+          config.SIM_OVERS_PER_INNINGS
+        );
+        const sim = simulators.get(matchId);
+
+        return {
+          match: {
+            id: match.id,
+            title: match.title,
+            teamA: match.team_a,
+            teamB: match.team_b,
+            status: match.status,
+            lastSeq: match.last_seq,
+          },
+          score: toScoreSnapshot(scoreboard),
+          currentInnings: scoreboard.innings,
+          currentOver: scoreboard.currentOver,
+          nextInnings,
+          nextOver,
+          oversPerInnings: config.SIM_OVERS_PER_INNINGS,
+          currentOverDeliveries: scoreboard.currentOverDeliveries,
+          currentOverLegalBalls: scoreboard.currentOverLegalBalls,
+          striker: scoreboard.striker,
+          nonStriker: scoreboard.nonStriker,
+          bowler: scoreboard.bowler,
+          lastSeq: match.last_seq,
+          simulatorRunning: sim ? sim.isRunning() : false,
+        };
       });
+
+      res.json(payload);
     } catch (err) {
       next(err);
     }
