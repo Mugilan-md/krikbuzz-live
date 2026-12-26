@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, apiGetMatches } from '../lib/api';
 import { formatMatchInnings } from '../lib/format';
+import {
+  formatSavedAtHhMm,
+  loadMatchesSnapshot,
+  saveMatchesSnapshot,
+} from '../lib/offlineSnapshot';
 import type { MatchSummary } from '../lib/types';
 import { EmptyState, ErrorState, MatchListSkeleton } from '../components/States';
 
@@ -12,14 +17,44 @@ export function MatchListView({ onSelectMatch }: MatchListViewProps) {
   const [matches, setMatches] = useState<MatchSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setOfflineSavedAt(null);
+
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (isOffline) {
+      const snap = loadMatchesSnapshot();
+      if (snap) {
+        setMatches(snap.matches);
+        setOfflineSavedAt(snap.savedAt);
+        setLoading(false);
+        return;
+      }
+      setMatches([]);
+      setError('You are offline and no saved scorecard is available yet. Connect once to cache the live match.');
+      setLoading(false);
+      return;
+    }
+
     try {
       const res = await apiGetMatches();
       setMatches(res.matches);
+      saveMatchesSnapshot(res.matches);
     } catch (err) {
+      const isNetworkErr = err instanceof ApiError && err.status === 0;
+      if (isNetworkErr) {
+        const snap = loadMatchesSnapshot();
+        if (snap) {
+          setMatches(snap.matches);
+          setOfflineSavedAt(snap.savedAt);
+          return;
+        }
+        setError('You are offline and no saved scorecard is available yet. Connect once to cache the live match.');
+        return;
+      }
       setError(err instanceof ApiError ? err.message : 'Unable to load matches.');
     } finally {
       setLoading(false);
@@ -28,7 +63,12 @@ export function MatchListView({ onSelectMatch }: MatchListViewProps) {
 
   useEffect(() => {
     void load();
+    const onOnline = () => void load();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
   }, [load]);
+
+  const savedLabel = formatSavedAtHhMm(offlineSavedAt);
 
   return (
     <div className="space-y-5 py-4 sm:py-6">
@@ -51,6 +91,23 @@ export function MatchListView({ onSelectMatch }: MatchListViewProps) {
           Refresh
         </button>
       </div>
+
+      {savedLabel && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+        >
+          <span>Offline, showing the last update at {savedLabel}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="inline-flex min-h-[36px] items-center rounded-lg bg-amber-700 px-3 text-xs font-semibold text-white hover:bg-amber-800"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {loading && <MatchListSkeleton />}
 
@@ -79,7 +136,7 @@ export function MatchListView({ onSelectMatch }: MatchListViewProps) {
                         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75" />
                         <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
                       </span>
-                      {match.status === 'live' ? 'Live' : match.status}
+                      {savedLabel ? 'Cached' : match.status === 'live' ? 'Live' : match.status}
                     </span>
                     <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                       {formatMatchInnings(match.score.innings)}

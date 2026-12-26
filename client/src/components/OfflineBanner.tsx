@@ -1,33 +1,23 @@
 import { useEffect, useState } from 'react';
-
-const LAST_CACHED_KEY = 'krikbuzz_last_cached_at';
+import { formatSavedAtHhMm, getLastSnapshotTime } from '../lib/offlineSnapshot';
 
 export function recordCachedScorecardTime(iso?: string): void {
   try {
-    localStorage.setItem(LAST_CACHED_KEY, iso ?? new Date().toISOString());
+    localStorage.setItem('krikbuzz_last_cached_at', iso ?? new Date().toISOString());
   } catch {}
-}
-
-function formatHhMm(iso: string | null): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 export function OfflineBanner() {
   const [online, setOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
-  const [cachedLabel, setCachedLabel] = useState<string | null>(null);
+  const [cachedLabel, setCachedLabel] = useState<string | null>(() =>
+    formatSavedAtHhMm(getLastSnapshotTime())
+  );
 
   useEffect(() => {
     const syncTime = () => {
-      try {
-        setCachedLabel(formatHhMm(localStorage.getItem(LAST_CACHED_KEY)));
-      } catch {
-        setCachedLabel(null);
-      }
+      setCachedLabel(formatSavedAtHhMm(getLastSnapshotTime()));
     };
     const onOnline = () => setOnline(true);
     const onOffline = () => {
@@ -52,8 +42,8 @@ export function OfflineBanner() {
       className="border-b border-amber-300 bg-amber-100 px-3 py-2 text-center text-xs font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
     >
       {cachedLabel
-        ? `Offline, last updated ${cachedLabel}. Reconnecting automatically when online.`
-        : 'Offline. Showing cached data when available.'}
+        ? `Offline, showing the last update at ${cachedLabel}`
+        : 'Offline — no saved scorecard yet. Connect once to cache the live match.'}
     </div>
   );
 }

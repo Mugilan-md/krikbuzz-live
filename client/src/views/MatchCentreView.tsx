@@ -22,6 +22,11 @@ import { ScoreboardHeader } from '../components/ScoreboardHeader';
 import { SimulatorPanel } from '../components/SimulatorPanel';
 import { WicketAlertsToggle } from '../components/WicketAlertsToggle';
 import { recordCachedScorecardTime } from '../components/OfflineBanner';
+import {
+  formatSavedAtHhMm,
+  loadMatchDetailSnapshot,
+  saveMatchDetailSnapshot,
+} from '../lib/offlineSnapshot';
 import { ErrorState, FeedSkeleton, ScoreboardSkeleton } from '../components/States';
 
 interface MatchCentreViewProps {
@@ -56,11 +61,13 @@ export function MatchCentreView({
   const [liveLeaderboard, setLiveLeaderboard] = useState<LeaderboardEntry[] | null>(null);
   const [liveChatMessages, setLiveChatMessages] = useState<ChatMessage[]>([]);
   const [latestSummary, setLatestSummary] = useState<InningsSummary | null>(null);
+  const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
   const [predictRefreshSignal, setPredictRefreshSignal] = useState(0);
   const [chatReconnectSignal, setChatReconnectSignal] = useState(0);
   const prevConnRef = useRef<ConnectionState | null>(null);
 
   const lastAnnouncedAtRef = useRef<number>(0);
+  const lastSnapshotSavedAtRef = useRef<number>(0);
   const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const didMountTabRef = useRef(false);
 
@@ -76,7 +83,31 @@ export function MatchCentreView({
     setLoading(true);
     setError(null);
     setErrorStatus(null);
+    setOfflineSavedAt(null);
     setReadyForSocket(false);
+
+    const applyOfflineFallback = (): boolean => {
+      const snap = loadMatchDetailSnapshot(matchId);
+      if (!snap) return false;
+      setMatchState(snap.state);
+      setBalls(snap.balls);
+      setNonStriker(snap.state.nonStriker ?? null);
+      setLatestSummary(snap.summary);
+      setInitialLastSeq(snap.state.lastSeq);
+      setOfflineSavedAt(snap.savedAt);
+      setReadyForSocket(true);
+      return true;
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (!applyOfflineFallback()) {
+        setError('You are offline and no saved scorecard is available yet. Connect once to cache the live match.');
+        setErrorStatus(0);
+      }
+      setLoading(false);
+      return;
+    }
+
     try {
       const stateRes = await apiGetMatchState(matchId);
       const since = Math.max(0, stateRes.lastSeq - INITIAL_BALL_WINDOW);
@@ -93,12 +124,23 @@ export function MatchCentreView({
       const highestSeq = trimmed.reduce((acc, b) => Math.max(acc, b.seq), stateRes.lastSeq);
       setInitialLastSeq(highestSeq);
       setReadyForSocket(true);
+      saveMatchDetailSnapshot(matchId, { state: stateRes, balls: trimmed, summary: null });
       void apiGetSummary(matchId)
-        .then((s) => setLatestSummary(s.summary))
+        .then((s) => {
+          setLatestSummary(s.summary);
+          saveMatchDetailSnapshot(matchId, { state: stateRes, balls: trimmed, summary: s.summary });
+        })
         .catch(() => {});
     } catch (err) {
+      if (err instanceof ApiError && err.status === 0 && applyOfflineFallback()) {
+        return;
+      }
       if (err instanceof ApiError) {
-        setError(err.message);
+        setError(
+          err.status === 0
+            ? 'You are offline and no saved scorecard is available yet. Connect once to cache the live match.'
+            : err.message
+        );
         setErrorStatus(err.status);
       } else {
         setError('Unable to load match data.');
@@ -156,6 +198,32 @@ export function MatchCentreView({
       };
     });
 
+    // Automatically switch back to live once online & WS reconnects
+    if (offlineSavedAt) {
+      setOfflineSavedAt(null);
+    }
+
+    // Throttled offline snapshot save (at most once every 5s during live updates)
+    const snapNow = Date.now();
+    if (snapNow - lastSnapshotSavedAtRef.current >= 5000 && matchState) {
+      lastSnapshotSavedAtRef.current = snapNow;
+      const nextBalls = [...balls.filter((b) => b.seq !== ball.seq), ball].slice(-50);
+      saveMatchDetailSnapshot(matchId, {
+        state: {
+          ...matchState,
+          score: ball.score,
+          currentInnings: ball.innings,
+          currentOver: ball.over,
+          striker: ball.batter,
+          nonStriker: ball.nonStriker ?? nonStriker,
+          bowler: ball.bowler,
+          lastSeq: Math.max(matchState.lastSeq, ball.seq),
+        },
+        balls: nextBalls,
+        summary: latestSummary,
+      });
+    }
+
     // Throttled aria-live announcements (always announce wickets immediately!)
     const now = Date.now();
     if (ball.wicket || now - lastAnnouncedAtRef.current >= ANNOUNCE_THROTTLE_MS) {
@@ -165,7 +233,7 @@ export function MatchCentreView({
         : `Over ${ball.over - 1}.${ball.ball}, ${ball.runs + ball.extras} runs. Score ${ball.score.runs} for ${ball.score.wickets}`;
       setLiveAnnouncement(summary);
     }
-  }, []);
+  }, [balls, latestSummary, matchId, matchState, nonStriker, offlineSavedAt]);
 
   const handleCommentary = useCallback((msg: CommentaryMessage) => {
     setBalls((prev) =>
@@ -317,6 +385,23 @@ export function MatchCentreView({
         thisOverBalls={thisOverBalls}
         connectionState={connectionState}
       />
+
+      {offlineSavedAt && formatSavedAtHhMm(offlineSavedAt) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+        >
+          <span>Offline, showing the last update at {formatSavedAtHhMm(offlineSavedAt)}</span>
+          <button
+            type="button"
+            onClick={() => void loadInitial()}
+            className="inline-flex min-h-[36px] items-center rounded-lg bg-amber-700 px-3 text-xs font-semibold text-white hover:bg-amber-800"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       <WicketAlertsToggle matchId={matchId} />
 
