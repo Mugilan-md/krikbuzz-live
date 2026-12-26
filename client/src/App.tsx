@@ -4,7 +4,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineBanner } from './components/OfflineBanner';
 import { PwaUpdateToast } from './components/PwaUpdateToast';
 import type { ConnectionState } from './hooks/useMatchSocket';
-import { apiGetMe } from './lib/api';
+import { ApiError, apiGetMe } from './lib/api';
 import { clearStoredToken, getStoredToken } from './lib/auth';
 import { useTheme } from './lib/theme';
 import type { PublicUser } from './lib/types';
@@ -52,7 +52,7 @@ export function App() {
     return () => window.removeEventListener('krikbuzz:unauthorized', onUnauthorized);
   }, []);
 
-  // Restore session if a stored bearer token exists
+  // Restore session and refresh role/name if a stored bearer token exists
   useEffect(() => {
     const token = getStoredToken();
     if (!token) return;
@@ -61,10 +61,15 @@ export function App() {
       .then((res) => {
         if (!cancelled) setUser(res.user);
       })
-      .catch(() => {
-        if (!cancelled) {
+      .catch((err) => {
+        if (cancelled) return;
+        // On 401 (expired/rejected token), clear it and send user to sign-in.
+        // Leave the token intact on transient offline/503 errors.
+        if (err instanceof ApiError && err.status === 401) {
           clearStoredToken();
           setUser(null);
+          setAuthNotice('Your session expired. Please sign in again.');
+          setRoute({ view: 'auth' });
         }
       });
     return () => {
