@@ -95,6 +95,6 @@ export function createModerationServiceFromConfig(config: AppConfig): Moderation
   return new ModerationService({
     primary: makeProvider(config.MODERATION_PRIMARY_PROVIDER, config.MODERATION_PRIMARY_MODEL),
     fallback: makeProvider(config.MODERATION_FALLBACK_PROVIDER, config.MODERATION_FALLBACK_MODEL),
-    timeoutMs: 2000,
+    timeoutMs: 700,
   });
 }
