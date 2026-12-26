@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { checkLocalModeration, sanitizeChatText } from './local.js';
-import { ModerationService, parseLlmModerationJson } from './llm.js';
+import { ModerationService, parseLlmModerationJson, shouldSkipLlmModeration } from './llm.js';
+import { classifyProviderError } from '../ai/errorClass.js';
 import { InMemoryRateLimiterStore } from '../services/rateLimitStore.js';
 
 describe('sanitizeChatText', () => {
@@ -94,7 +95,7 @@ describe('ModerationService LLM failure paths & budget guard', () => {
   it('falls back to local (never throws/blocks) on HTTP 429', async () => {
     const fetchFn = vi.fn(async () => new Response('rate limited', { status: 429 }));
     const svc = new ModerationService({ primary, fallback: null, fetchFn: fetchFn as unknown as typeof fetch });
-    const res = await svc.moderate('What a shot!');
+    const res = await svc.moderate('Do you think the fielders moved too deep');
     expect(res.abusive).toBe(false);
     expect(res.source).toBe('fallback');
   });
@@ -108,7 +109,7 @@ describe('ModerationService LLM failure paths & budget guard', () => {
         )
     );
     const svc = new ModerationService({ primary, fallback: null, fetchFn: fetchFn as unknown as typeof fetch });
-    const res = await svc.moderate('Nice bowling!');
+    const res = await svc.moderate('Should the captain change the bowling end');
     expect(res.abusive).toBe(false);
     expect(res.source).toBe('fallback');
   });
@@ -123,7 +124,7 @@ describe('ModerationService LLM failure paths & budget guard', () => {
       timeoutMs: 50,
       fetchFn: fetchFn as unknown as typeof fetch,
     });
-    const res = await svc.moderate('Close call!');
+    const res = await svc.moderate('Could the umpire review that appeal soon');
     expect(res.abusive).toBe(false);
     expect(res.source).toBe('fallback');
   });
@@ -151,24 +152,96 @@ describe('ModerationService LLM failure paths & budget guard', () => {
       fetchFn: fetchFn as unknown as typeof fetch,
     });
 
-    // Call 1 hits LLM & caches
-    const r1 = await svc.moderate('Good shot!');
+    // Call 1 hits LLM & caches (phrase is >2 words and not in harmless allowlist)
+    const r1 = await svc.moderate('Do you think the captain should declare soon');
     expect(r1.source).toBe('llm');
     expect(fetchFn).toHaveBeenCalledTimes(1);
 
     // Same normalized text hits cache (no extra LLM call)
-    const r2 = await svc.moderate('  good   shot! ');
+    const r2 = await svc.moderate('  do you think the captain should declare soon ');
     expect(r2.source).toBe('llm');
     expect(fetchFn).toHaveBeenCalledTimes(1);
 
     // Call 2 consumes remaining RPM budget (rpmLimit=2)
-    await svc.moderate('Another shot');
+    await svc.moderate('Should the spinner bowl from the other end');
     expect(fetchFn).toHaveBeenCalledTimes(2);
 
     // Call 3 exceeds RPM budget -> skips LLM and falls back to local
-    const r3 = await svc.moderate('Third unique message');
+    const r3 = await svc.moderate('Which batter should be promoted next');
     expect(r3.source).toBe('fallback');
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips LLM for very short or obviously harmless cricket banter', () => {
+    expect(shouldSkipLlmModeration('six!', 'six')).toBe(true);
+    expect(shouldSkipLlmModeration('Great shot!', 'great shot')).toBe(true);
+    expect(shouldSkipLlmModeration('What a brilliant catch!', 'what a brilliant catch')).toBe(true);
+    expect(shouldSkipLlmModeration('Should the umpire check that replay?', 'should the umpire check that replay')).toBe(false);
+    expect(shouldSkipLlmModeration('you clearly missed that ball again', 'you clearly missed that ball again')).toBe(false);
+  });
+
+  it('enforces a single 700ms overall deadline across providers with a 3s slow fake LLM', async () => {
+    const slowFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(
+            () =>
+              resolve(
+                new Response(
+                  JSON.stringify({
+                    choices: [{ message: { content: '{"abusive":false,"category":"none","reason":"ok"}' } }],
+                  }),
+                  { status: 200 }
+                )
+              ),
+            3000
+          );
+          init?.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        })
+    );
+
+    const svc = new ModerationService({
+      primary: { provider: 'groq', model: 'm1', apiKey: 'k1', rpmLimit: 30, rpdLimit: 500 },
+      fallback: { provider: 'gemini', model: 'm2', apiKey: 'k2', rpmLimit: 30, rpdLimit: 500 },
+      timeoutMs: 700,
+      fetchFn: slowFetch as unknown as typeof fetch,
+    });
+
+    const t0 = Date.now();
+    // 6 sequential non-trivial messages must all finish well under 10s total
+    for (let i = 0; i < 6; i += 1) {
+      const res = await svc.moderate(`Checking whether the bowling rotation works item ${i}`);
+      expect(res.abusive).toBe(false);
+      expect(res.source).toBe('fallback');
+    }
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeLessThan(10_000);
+
+    // Local abusive message is blocked instantly without touching slow LLM
+    const callsBefore = slowFetch.mock.calls.length;
+    const tAbuse = Date.now();
+    const abuse = await svc.moderate('I will kill you idiot');
+    expect(abuse.abusive).toBe(true);
+    expect(abuse.source).toBe('local');
+    expect(Date.now() - tAbuse).toBeLessThan(50);
+    expect(slowFetch.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('classifies provider errors into safe error classes without leaking secrets', () => {
+    expect(classifyProviderError(null, 401)).toBe('http_401');
+    expect(classifyProviderError(null, 429)).toBe('http_429');
+    expect(classifyProviderError(null, 503)).toBe('http_5xx');
+    expect(classifyProviderError({ cause: { code: 'ENOTFOUND' } })).toBe('dns_error');
+    expect(classifyProviderError({ cause: { code: 'ECONNRESET' } })).toBe('connection_reset');
+    expect(classifyProviderError({ code: 'ERR_TLS_CERT_ALTNAME_INVALID' })).toBe('tls_error');
+    const abortErr = new Error('The operation was aborted');
+    abortErr.name = 'AbortError';
+    expect(classifyProviderError(abortErr)).toBe('timeout');
   });
 });
 

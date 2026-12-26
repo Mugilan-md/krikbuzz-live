@@ -273,21 +273,22 @@ async function main() {
       });
       assert(abuse.status === 422, `abuse expected 422, got ${abuse.status}`);
 
-      // Send 5 more quickly to trigger 429 (1st abuse message already counted toward 5/10s)
-      let got429 = false;
-      for (let i = 0; i < 6; i += 1) {
-        const m = await fetch(`${baseUrl}/api/matches/demo/chat`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${fanToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: `Great match! ${i}` }),
-        });
-        if (m.status === 429) {
-          got429 = true;
-          break;
-        }
-      }
-      assert(got429, 'expected 429 rate limit on 6th chat message in 10s');
-      return '401/400/422/429 verified';
+      // Send 6 messages concurrently so all land well inside the 10s sliding window
+      // even when external LLM moderation providers are configured.
+      const t0 = Date.now();
+      const burst = await Promise.all(
+        Array.from({ length: 6 }, (_, i) =>
+          fetch(`${baseUrl}/api/matches/demo/chat`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${fanToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: `Great match! ${i}` }),
+          })
+        )
+      );
+      const elapsedMs = Date.now() - t0;
+      const got429 = burst.some((m) => m.status === 429);
+      assert(got429, `expected 429 rate limit on 6th chat message in 10s (elapsed ${elapsedMs}ms)`);
+      return `401/400/422/429 verified (${elapsedMs}ms burst)`;
     });
 
     await check('POST /api/matches/demo/ask returns {answer}', async () => {
