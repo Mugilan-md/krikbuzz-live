@@ -9,8 +9,27 @@ import { validateCommentaryLine, validateNumberGrounding } from './grounding.js'
 import { isRefusalOrInjection, REFUSAL_LINE, routeQuestionByRules } from './askRouter.js';
 import { AskMatchService } from './askService.js';
 import { executeAskTool } from './askTools.js';
+import { plural } from './summary.js';
 import type { BallEventPayload } from '../domain/types.js';
 import type { DbPool } from '../db/pool.js';
+
+describe('pluralization helper', () => {
+  it('formats singular and plural counts correctly', () => {
+    expect(plural(1, 'four')).toBe('1 four');
+    expect(plural(2, 'four')).toBe('2 fours');
+    expect(plural(0, 'four')).toBe('0 fours');
+    expect(plural(1, 'six', 'sixes')).toBe('1 six');
+    expect(plural(3, 'six', 'sixes')).toBe('3 sixes');
+    expect(plural(1, 'extra')).toBe('1 extra');
+    expect(plural(2, 'extra')).toBe('2 extras');
+    expect(plural(1, 'wicket')).toBe('1 wicket');
+    expect(plural(4, 'wicket')).toBe('4 wickets');
+    expect(plural(1, 'run')).toBe('1 run');
+    expect(plural(5, 'run')).toBe('5 runs');
+    expect(plural(1, 'over')).toBe('1 over');
+    expect(plural(2, 'over')).toBe('2 overs');
+  });
+});
 
 describe('grounding validators', () => {
   const sampleBall = {

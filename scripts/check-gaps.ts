@@ -34,6 +34,7 @@ function summarize(label: string, values: number[]): void {
   const sorted = [...values].sort((a, b) => a - b);
   const sum = values.reduce((a, b) => a + b, 0);
   const avg = sum / values.length;
+  const above25 = values.filter((v) => v > 2.5).length;
   const above3 = values.filter((v) => v > 3).length;
 
   console.log(`\n=== ${label} ===`);
@@ -44,6 +45,7 @@ function summarize(label: string, values: number[]): void {
   console.log(`p95:            ${percentile(sorted, 95).toFixed(3)} s`);
   console.log(`p99:            ${percentile(sorted, 99).toFixed(3)} s`);
   console.log(`max:            ${sorted[sorted.length - 1]!.toFixed(3)} s`);
+  console.log(`gaps > 2.5s:    ${above25} (${((above25 / values.length) * 100).toFixed(2)}%)`);
   console.log(`gaps > 3s:      ${above3} (${((above3 / values.length) * 100).toFixed(2)}%)`);
 }
 
@@ -59,12 +61,17 @@ async function main(): Promise<void> {
   if (!ballsRes.ok) {
     throw new Error(`GET /balls?since=${since} failed: HTTP ${ballsRes.status}`);
   }
-  const data = (await ballsRes.json()) as { balls: BallItem[] };
+  const data = (await ballsRes.json()) as {
+    balls: BallItem[];
+    truncated?: boolean;
+    oldestSeq?: number;
+  };
   const balls = data.balls.sort((a, b) => a.seq - b.seq);
 
   console.log(`Target:         ${BASE_URL}`);
   console.log(`State lastSeq:  ${state.lastSeq}`);
   console.log(`Requested:      since=${since} (window=${WINDOW})`);
+  console.log(`oldestSeq:      ${data.oldestSeq ?? 'n/a'} | truncated: ${Boolean(data.truncated)}`);
   console.log(`Balls analysed: ${balls.length} (seq ${balls[0]?.seq ?? '-'}..${balls[balls.length - 1]?.seq ?? '-'})`);
 
   if (balls.length < 2) {

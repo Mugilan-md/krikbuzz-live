@@ -70,6 +70,10 @@ export function formatInt(n: number): string {
   return n.toLocaleString('en-US');
 }
 
+function pluralWord(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${formatInt(count)} ${count === 1 ? singular : pluralForm}`;
+}
+
 export async function getDistinctPlayerNames(pool: DbPool, matchId: string): Promise<string[]> {
   const { rows } = await queryWithRetry<{ name: string }>(
     pool,
@@ -343,7 +347,7 @@ export async function executeAskTool(
       const fours = Number(res.rows[0]?.fours ?? '0');
       const sixes = Number(res.rows[0]?.sixes ?? '0');
       const total = fours + sixes;
-      const answer = `${formatInt(total)} boundaries (${formatInt(fours)} fours, ${formatInt(sixes)} sixes) in ${scopeLabel} (${formatInt(ballCount)} balls).`;
+      const answer = `${pluralWord(total, 'boundary', 'boundaries')} (${pluralWord(fours, 'four')}, ${pluralWord(sixes, 'six', 'sixes')}) in ${scopeLabel} (${pluralWord(ballCount, 'ball')}).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { fours, sixes, total, ballCount } };
     }
 
@@ -364,7 +368,7 @@ export async function executeAskTool(
       const totalExtras = Number(res.rows[0]?.total_extras ?? '0');
       const wides = Number(res.rows[0]?.wides ?? '0');
       const noballs = Number(res.rows[0]?.noballs ?? '0');
-      const answer = `${formatInt(totalExtras)} extras (${formatInt(wides)} wides, ${formatInt(noballs)} no-balls) in ${scopeLabel} (${formatInt(ballCount)} balls).`;
+      const answer = `${pluralWord(totalExtras, 'extra')} (${pluralWord(wides, 'wide')}, ${pluralWord(noballs, 'no-ball')}) in ${scopeLabel} (${pluralWord(ballCount, 'ball')}).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { totalExtras, wides, noballs, ballCount } };
     }
 
@@ -391,7 +395,7 @@ export async function executeAskTool(
       const fours = Number(res.rows[0]?.fours ?? '0');
       const sixes = Number(res.rows[0]?.sixes ?? '0');
       const sr = ballsFaced > 0 ? ((runs / ballsFaced) * 100).toFixed(1) : '0.0';
-      const answer = `${name} has scored ${formatInt(runs)} runs off ${formatInt(ballsFaced)} balls (${formatInt(fours)} fours, ${formatInt(sixes)} sixes, SR ${sr}) in ${scopeLabel} (${formatInt(ballCount)} balls).`;
+      const answer = `${name} has scored ${pluralWord(runs, 'run')} off ${pluralWord(ballsFaced, 'ball')} (${pluralWord(fours, 'four')}, ${pluralWord(sixes, 'six', 'sixes')}, SR ${sr}) in ${scopeLabel} (${pluralWord(ballCount, 'ball')}).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { name, runs, ballsFaced, fours, sixes, sr } };
     }
 
@@ -460,7 +464,7 @@ export async function executeAskTool(
       );
       const r = res.rows[0]!;
       const runs = Number(r.runs);
-      const answer = `Over ${r.over} (${formatMatchInningsLabel(r.innings)}) is the highest-scoring over with ${runs} runs in ${scopeLabel} (${formatInt(ballCount)} balls).`;
+      const answer = `Over ${r.over} (${formatMatchInningsLabel(r.innings)}) is the highest-scoring over with ${pluralWord(runs, 'run')} in ${scopeLabel} (${pluralWord(ballCount, 'ball')}).`;
       return { tool: call.name, scopeLabel, ballCount, answer, data: { innings: r.innings, over: r.over, runs } };
     }
 

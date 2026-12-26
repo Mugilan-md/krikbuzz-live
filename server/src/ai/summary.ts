@@ -5,6 +5,11 @@ import type { BallEventPayload } from '../domain/types.js';
 import { logger } from '../logger.js';
 import { formatMatchInningsLabel } from './askTools.js';
 
+export function plural(count: number, singular: string, pluralForm?: string): string {
+  const form = count === 1 ? singular : (pluralForm ?? `${singular}s`);
+  return `${count} ${form}`;
+}
+
 export interface InningsSummaryPayload {
   innings: number;
   headline: string;
@@ -102,19 +107,19 @@ export async function generateInningsSummary(
   ]);
 
   const label = formatMatchInningsLabel(innings);
-  const headline = `${label} complete: ${runs}/${wickets} in ${overs} overs (RR ${rr})`;
+  const headline = `${label} complete: ${runs}/${wickets} in ${overs} ${overs === '1.0' ? 'over' : 'overs'} (RR ${rr})`;
 
   const h1 = topBatRes.rows[0]
-    ? `Top scorer: ${topBatRes.rows[0].batter} with ${Number(topBatRes.rows[0].runs)} runs`
+    ? `Top scorer: ${topBatRes.rows[0].batter} with ${plural(Number(topBatRes.rows[0].runs), 'run')}`
     : 'No batter scored runs';
 
   const h2 = topBowlRes.rows[0]
-    ? `Best bowler: ${topBowlRes.rows[0].bowler} with ${Number(topBowlRes.rows[0].wickets)} wicket${Number(topBowlRes.rows[0].wickets) === 1 ? '' : 's'}`
+    ? `Best bowler: ${topBowlRes.rows[0].bowler} with ${plural(Number(topBowlRes.rows[0].wickets), 'wicket')}`
     : 'No bowler wickets taken (run-outs excluded)';
 
   const h3 = bigOverRes.rows[0]
-    ? `Boundaries: ${fours} fours & ${sixes} sixes · Biggest over: Over ${bigOverRes.rows[0].over} (${Number(bigOverRes.rows[0].runs)} runs) · ${extras} extras`
-    : `Boundaries: ${fours} fours & ${sixes} sixes · ${extras} extras`;
+    ? `Boundaries: ${plural(fours, 'four')} & ${plural(sixes, 'six', 'sixes')} · Biggest over: Over ${bigOverRes.rows[0].over} (${plural(Number(bigOverRes.rows[0].runs), 'run')}) · ${plural(extras, 'extra')}`
+    : `Boundaries: ${plural(fours, 'four')} & ${plural(sixes, 'six', 'sixes')} · ${plural(extras, 'extra')}`;
 
   const summary = {
     headline,

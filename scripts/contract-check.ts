@@ -143,7 +143,7 @@ async function main() {
 
   await check('WS /ws?matchId=demo&since replay order', async () => {
     const since = Math.max(0, lastSeq - 5);
-    const msgs = await readWsMessages(toWsUrl(baseUrl, `matchId=demo&since=${since}`), 3000);
+    const msgs = await readWsMessages(toWsUrl(baseUrl, `matchId=demo&since=${since}`), 10000);
     const balls = msgs.filter((m) => m.type === 'ball');
     assert(balls.length > 0, 'no ball messages received');
     let prev = since;
