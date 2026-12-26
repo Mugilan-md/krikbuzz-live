@@ -233,6 +233,8 @@ export interface AdminStatusResponse {
       disabledUntil: string | null;
       disabledReason: string | null;
       lastError: string | null;
+      selfTestResult?: string | null;
+      selfTestAt?: string | null;
     }>;
   };
 }

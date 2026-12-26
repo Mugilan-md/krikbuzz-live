@@ -19,6 +19,7 @@ import {
   sweepUnscoredPredictions,
 } from './services/predictions.js';
 import { AiBudgetRegistry } from './ai/budget.js';
+import { runProviderSelfTests } from './ai/selfTest.js';
 import { CommentaryUpgrader, handleBallForCommentaryUpgrade } from './ai/commentary.js';
 import { handleBallForInningsSummary } from './ai/summary.js';
 import { WsHub } from './ws/hub.js';
@@ -215,6 +216,8 @@ async function main(): Promise<void> {
       { host: '0.0.0.0', port: config.PORT, env: config.NODE_ENV, simIntervalMs: config.SIM_INTERVAL_MS },
       'Krikbuzz Live server listening'
     );
+    // One tiny non-blocking self-test per configured AI provider (counted in budget, never logs keys)
+    void runProviderSelfTests(aiBudget, config).catch(() => {});
   });
 
   // Periodic memory telemetry (every 30s) to monitor heap stability

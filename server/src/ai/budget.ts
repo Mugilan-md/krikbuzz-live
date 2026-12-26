@@ -35,6 +35,8 @@ export interface ProviderStatusSnapshot {
   lastError: string | null;
   lastErrorAt: string | null;
   lastSuccessAt: string | null;
+  selfTestResult: string | null;
+  selfTestAt: string | null;
 }
 
 interface BudgetState {
@@ -48,6 +50,8 @@ interface BudgetState {
   lastError: string | null;
   lastErrorAt: string | null;
   lastSuccessAt: string | null;
+  selfTestResult: string | null;
+  selfTestAt: string | null;
 }
 
 export class AiBudgetRegistry {
@@ -71,6 +75,8 @@ export class AiBudgetRegistry {
       lastError: null,
       lastErrorAt: null,
       lastSuccessAt: null,
+      selfTestResult: null,
+      selfTestAt: null,
     });
   }
 
@@ -180,9 +186,24 @@ export class AiBudgetRegistry {
         lastError: state.lastError,
         lastErrorAt: state.lastErrorAt,
         lastSuccessAt: state.lastSuccessAt,
+        selfTestResult: state.selfTestResult,
+        selfTestAt: state.selfTestAt,
       });
     }
     return out;
+  }
+
+  recordSelfTest(id: string, resultClass: string): void {
+    const state = this.states.get(id);
+    if (!state) return;
+    state.selfTestResult = resultClass;
+    state.selfTestAt = new Date(this.now()).toISOString();
+    if (resultClass === 'ok') {
+      state.lastSuccessAt = state.selfTestAt;
+    } else {
+      state.lastError = resultClass;
+      state.lastErrorAt = state.selfTestAt;
+    }
   }
 }
 

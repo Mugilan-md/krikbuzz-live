@@ -143,9 +143,11 @@ export function AdminStatusCard() {
                         <td className="py-1.5 text-slate-600 dark:text-slate-400">
                           {p.disabledUntil
                             ? `Disabled (${p.disabledReason ?? 'auth'})`
-                            : p.lastError
-                              ? `Last error: ${p.lastError}`
-                              : 'Healthy'}
+                            : p.selfTestResult
+                              ? `Self-test: ${p.selfTestResult}`
+                              : p.lastError
+                                ? `Last error: ${p.lastError}`
+                                : 'Healthy'}
                         </td>
                       </tr>
                     ))}
