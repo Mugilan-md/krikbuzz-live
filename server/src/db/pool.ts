@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { logger } from '../logger.js';
+import { dbEgressTracker } from './egress.js';
 
 const { Pool } = pg;
 
@@ -91,6 +92,68 @@ export function attachPoolErrorHandler(pool: DbPool): void {
   });
 }
 
+function wrapQueryFn(
+  target: { query: (...args: unknown[]) => unknown },
+  origQuery: (...args: unknown[]) => unknown
+): void {
+  target.query = (...args: unknown[]) => {
+    const sql =
+      typeof args[0] === 'string'
+        ? args[0]
+        : typeof (args[0] as { text?: unknown } | undefined)?.text === 'string'
+          ? String((args[0] as { text: string }).text)
+          : '';
+    const last = args[args.length - 1];
+    // Preserve callback signature used internally by pg.Pool
+    if (typeof last === 'function') {
+      const cb = last as (err: unknown, res: pg.QueryResult) => void;
+      const wrappedArgs = [...args.slice(0, -1), (err: unknown, res: pg.QueryResult) => {
+        if (!err && sql) dbEgressTracker.record(sql, res?.rows);
+        cb(err, res);
+      }];
+      return origQuery(...wrappedArgs);
+    }
+    const result = origQuery(...args) as Promise<pg.QueryResult>;
+    if (result && typeof result.then === 'function') {
+      return result.then((res) => {
+        if (sql) dbEgressTracker.record(sql, res?.rows);
+        return res;
+      });
+    }
+    return result;
+  };
+}
+
+function instrumentPool(pool: DbPool): DbPool {
+  const origQuery = pool.query.bind(pool) as (...args: unknown[]) => unknown;
+  wrapQueryFn(pool as unknown as { query: (...args: unknown[]) => unknown }, origQuery);
+
+  const origConnect = pool.connect.bind(pool) as (...args: unknown[]) => unknown;
+  (pool as unknown as { connect: (...args: unknown[]) => unknown }).connect = (...args: unknown[]) => {
+    const last = args[args.length - 1];
+    if (typeof last === 'function') {
+      return origConnect(...args);
+    }
+    const p = origConnect(...args) as Promise<DbClient>;
+    if (p && typeof p.then === 'function') {
+      return p.then((client) => {
+        if (client && !(client as unknown as { __egressWrapped?: boolean }).__egressWrapped) {
+          (client as unknown as { __egressWrapped?: boolean }).__egressWrapped = true;
+          const origClientQuery = client.query.bind(client) as (...qArgs: unknown[]) => unknown;
+          wrapQueryFn(
+            client as unknown as { query: (...qArgs: unknown[]) => unknown },
+            origClientQuery
+          );
+        }
+        return client;
+      });
+    }
+    return p;
+  };
+
+  return pool;
+}
+
 export function createPool(databaseUrl: string): DbPool {
   const pool = new Pool({
     connectionString: databaseUrl,
@@ -100,7 +163,7 @@ export function createPool(databaseUrl: string): DbPool {
     connectionTimeoutMillis: 15_000,
   });
   attachPoolErrorHandler(pool);
-  return pool;
+  return instrumentPool(pool);
 }
 
 export async function queryWithRetry<R extends pg.QueryResultRow = pg.QueryResultRow>(
