@@ -1,12 +1,49 @@
-const SHELL_CACHE = 'krikbuzz-shell-v1';
-const API_CACHE = 'krikbuzz-api-v1';
+const SHELL_CACHE = 'krikbuzz-shell-v2';
+const API_CACHE = 'krikbuzz-api-v2';
 const PRECACHE_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.svg', '/icon-512.svg'];
+const PREWARM_API_URLS = ['/api/matches', '/api/matches/demo/state'];
+const MAX_BALLS_CACHE_ENTRIES = 3;
 
-const CACHEABLE_API_RE = /^\/api\/matches(?:\/[^/]+\/(?:state|scorecard))?$/;
+const CACHEABLE_API_RE = /^\/api\/matches(?:\/[^/]+\/(?:state|scorecard|summary|balls))?$/;
+const IS_DEV =
+  self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1';
+
+function debugLog(...args) {
+  if (IS_DEV) {
+    console.debug('[krikbuzz-sw]', ...args);
+  }
+}
+
+async function cacheWithTimestamp(cache, req, res) {
+  const body = await res.clone().arrayBuffer();
+  const headers = new Headers(res.headers);
+  headers.set('X-Cached-At', new Date().toISOString());
+  const copy = new Response(body, { status: res.status, statusText: res.statusText, headers });
+  await cache.put(req, copy);
+  debugLog('cache put', req.url || req);
+}
+
+async function pruneBallsCache(cache) {
+  const keys = await cache.keys();
+  const ballKeys = keys.filter((k) => {
+    try {
+      return new URL(k.url).pathname.endsWith('/balls');
+    } catch {
+      return false;
+    }
+  });
+  while (ballKeys.length > MAX_BALLS_CACHE_ENTRIES) {
+    const oldest = ballKeys.shift();
+    if (oldest) await cache.delete(oldest);
+  }
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {}))
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {}))
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -22,6 +59,18 @@ self.addEventListener('activate', (event) => {
         )
       )
       .then(() => self.clients.claim())
+      .then(async () => {
+        // Pre-warm public match list and demo state right after activation
+        const apiCache = await caches.open(API_CACHE);
+        await Promise.all(
+          PREWARM_API_URLS.map(async (u) => {
+            try {
+              const res = await fetch(u);
+              if (res.ok) await cacheWithTimestamp(apiCache, u, res);
+            } catch {}
+          })
+        );
+      })
   );
 });
 
@@ -41,28 +90,32 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/auth')) return;
   if (req.headers.has('authorization')) return;
 
-  // Network-first with cached fallback for public match list / state / scorecard
+  // Network-first with cached fallback for public match list / state / scorecard / summary / balls
   if (CACHEABLE_API_RE.test(url.pathname)) {
     event.respondWith(
-      fetch(req)
-        .then(async (res) => {
+      (async () => {
+        const cache = await caches.open(API_CACHE);
+        try {
+          const res = await fetch(req);
           if (res.ok) {
-            const cache = await caches.open(API_CACHE);
-            const body = await res.clone().arrayBuffer();
-            const headers = new Headers(res.headers);
-            headers.set('X-Cached-At', new Date().toISOString());
-            await cache.put(req, new Response(body, { status: res.status, statusText: res.statusText, headers }));
+            await cacheWithTimestamp(cache, req, res);
+            if (url.pathname.endsWith('/balls')) {
+              await pruneBallsCache(cache);
+            }
           }
           return res;
-        })
-        .catch(async () => {
-          const cached = await caches.match(req);
-          if (cached) return cached;
+        } catch {
+          const cached = await cache.match(req);
+          if (cached) {
+            debugLog('cache hit (offline)', url.pathname);
+            return cached;
+          }
           return new Response(
             JSON.stringify({ error: 'offline', message: 'Offline and no cached data available.' }),
             { status: 503, headers: { 'Content-Type': 'application/json' } }
           );
-        })
+        }
+      })()
     );
     return;
   }
@@ -74,7 +127,10 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.match(req).then((cached) => {
-        if (cached) return cached;
+        if (cached) {
+          debugLog('asset hit', url.pathname);
+          return cached;
+        }
         return fetch(req).then((res) => {
           if (res.ok) {
             const clone = res.clone();
