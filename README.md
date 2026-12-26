@@ -119,8 +119,17 @@ npx --workspace=server tsx ../scripts/loadtest.ts
 - **Verified (automated `axe-core` + `jsdom` + keyboard tests in `client/src/a11y.test.tsx`):**
   - **0 serious or critical axe violations** across Match List, Sign in, Sign up, Live (with innings summary + AI commentary), Predict, Board, Chat, Ask (answer + refusal cards), Admin cards (`SimulatorPanel` + `AdminStatusCard`), 404 Not Found, and `ErrorBoundary` fallback.
   - Keyboard navigation verified: WAI-ARIA tablist `ArrowRight`, `ArrowLeft`, `Home`, `End`, skip-to-content link targeting `#main-content`, and `Enter` submitting Chat and Ask forms.
-- **Not yet verified:** manual testing with a real screen reader (NVDA / VoiceOver / TalkBack), live CSS `color-contrast` in a full browser (`color-contrast` disabled in `jsdom`), real browser DevTools offline install/update cycle for the service worker, real microphone recognition accuracy, and end-to-end device push delivery (server push logic is verified with mocked `web-push`).
+- **Not yet verified:** manual testing with a real screen reader (NVDA / VoiceOver / TalkBack), live CSS `color-contrast` in a full browser (`color-contrast` disabled in `jsdom`), real microphone recognition accuracy, and end-to-end device push delivery (server push logic is verified with mocked `web-push`).
 - **Voice Ask privacy note:** the browser's Web Speech API may send audio to the browser vendor's speech service; the Krikbuzz Live server receives **only** the final recognized text string.
+
+### Manual Offline Scorecard Verification
+1. Open the site once while **online**, wait ~10 seconds (so the service worker activates, pre-warms `/api/matches` and `/api/matches/demo/state`, and saves a client snapshot).
+2. Open Chrome DevTools → **Network** → switch throttling to **Offline**.
+3. Reload the page.
+4. Expect the app shell, the **last known scorecard**, the banner **`"Offline, showing the last update at hh:mm"`**, a **Retry** button, and the WebSocket badge showing **Offline**.
+5. Switch back to **No throttling** (online) — the live WebSocket reconnects and resumes automatically.
+- **Cached:** app shell (`index.html`, hashed `/assets/*`, manifest, icons), public `GET /api/matches`, `/state`, `/scorecard`, `/summary`, up to 3 `/balls` entries, and a compact ≤200 KB `localStorage` snapshot (matches, state, latest 50 balls, summary).
+- **Never cached:** `POST`/non-`GET` requests, `/api/auth/*`, anything with an `Authorization` header, user tokens/emails, or WebSocket frames.
 
 ---
 
