@@ -11,6 +11,7 @@ import {
 import type { BallEventPayload } from '../domain/types.js';
 import { AppError, isPgErrorCode } from '../errors.js';
 import { logger } from '../logger.js';
+import { responseCache } from './cache.js';
 
 export interface PredictionRecord {
   id: string;
@@ -409,6 +410,7 @@ export async function sweepUnscoredPredictions(
       if (shouldScore) {
         const scored = await scoreOverPredictions(pool, g.match_id, g.innings, g.over);
         if (scored && scored.scoredCount > 0) {
+          responseCache.invalidate(`leaderboard:${g.match_id}`);
           result.scoredOvers += 1;
           result.scoredPredictions += scored.scoredCount;
           matchesToBroadcastLeaderboard.add(g.match_id);
@@ -466,6 +468,8 @@ export async function handleBallForOverScoring(
   try {
     const result = await scoreOverPredictions(pool, event.matchId, event.innings, event.over);
     if (!result) return;
+
+    responseCache.invalidate(`leaderboard:${event.matchId}`);
 
     broadcast(event.matchId, {
       type: 'over_complete',

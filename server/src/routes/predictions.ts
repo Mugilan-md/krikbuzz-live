@@ -44,6 +44,7 @@ export function createPredictionsRouter(pool: DbPool, config: AppConfig): Router
           bucket: parsed.data.bucket,
           oversPerInnings: config.SIM_OVERS_PER_INNINGS,
         });
+        responseCache.invalidate(`leaderboard:${matchId}`);
 
         res.status(200).json({ ok: true, prediction });
       } catch (err) {
