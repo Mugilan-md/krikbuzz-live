@@ -13,6 +13,8 @@
 
 [Live Demo](https://krikbuzz-live-w5ba.onrender.com) · [Architecture](./ARCHITECTURE.md) · [Quick Start](#quick-start) · [Demo Logins](#test-logins-public-demo-accounts) · [Benchmarks](#verified-benchmarks) · [Testing](#testing--verification)
 
+**Live URL:** [https://krikbuzz-live-w5ba.onrender.com](https://krikbuzz-live-w5ba.onrender.com)
+
 </div>
 
 ---
